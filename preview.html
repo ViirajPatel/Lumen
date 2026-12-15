@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen — camera UI preview</title>
+<style>
+  :root {
+    --bg: #08090b;
+    --panel: rgba(18, 20, 24, 0.86);
+    --line: rgba(255,255,255,0.14);
+    --text: #f4f1eb;
+    --muted: rgba(244,241,235,0.58);
+    --accent: #d8c7a8;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(circle at 20% 0%, rgba(120,140,160,0.18), transparent 35%),
+      radial-gradient(circle at 90% 100%, rgba(180,150,110,0.10), transparent 35%),
+      var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    padding: 28px;
+  }
+  .stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .hint {
+    font-size: 12px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: rgba(244,241,235,0.38);
+  }
+  .phone {
+    position: relative;
+    width: min(92vw, 390px);
+    aspect-ratio: 390 / 844;
+    border-radius: 54px;
+    background: #050607;
+    box-shadow:
+      0 40px 100px rgba(0,0,0,0.65),
+      0 0 0 1px rgba(255,255,255,0.10),
+      inset 0 0 0 1px rgba(0,0,0,0.8);
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .phone:before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 12px;
+    transform: translateX(-50%);
+    width: 108px;
+    height: 24px;
+    background: #050607;
+    border-radius: 20px;
+    z-index: 40;
+  }
+  .screen {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    background: #111;
+  }
+  .scene {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(180deg, #86a7b8 0%, #c7c4b4 38%, #d8c7ab 58%, #6d6a5d 78%, #1b1d1b 100%);
+  }
+  .scene:before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 24%;
+    width: 92px;
+    height: 92px;
+    transform: translateX(-50%);
+    border-radius: 50%;
+    background: radial-gradient(circle, #fff8e8 0 28%, #f2d6a4 45%, rgba(242,214,164,0) 72%);
+    filter: blur(1px);
+    opacity: 0.95;
+  }
+  .mountains {
+    position: absolute;
+    left: -10%;
+    right: -10%;
+    bottom: -8%;
+    height: 52%;
+    background:
+      conic-gradient(from 200deg at 30% 100%, transparent 0 38%, #2b302b 38% 52%, transparent 52% 72%, #232824 72% 88%, transparent 88%),
+      conic-gradient(from 200deg at 76% 100%, transparent 0 30%, #343a33 30% 48%, transparent 48% 70%, #1e2320 70% 100%);
+    opacity: 0.9;
+    filter: blur(0.2px);
+  }
+  .grain {
+    position: absolute;
+    inset: 0;
+    opacity: 0.16;
+    mix-blend-mode: overlay;
+    background-image: repeating-linear-gradient(0deg, rgba(255,255,255,0.16) 0 1px, transparent 1px 3px);
+    pointer-events: none;
+  }
+  .vignette {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,0.42) 100%);
+    pointer-events: none;
+  }
+  .look-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 220ms ease;
+  }
+  .phone[data-look="hasselblad"] .look-overlay {
+    opacity: 1;
+    background:
+      linear-gradient(180deg, rgba(255,214,170,0.18), rgba(255,255,255,0) 34%, rgba(255,255,255,0) 64%, rgba(30,48,78,0.20)),
+      linear-gradient(90deg, rgba(255,255,255,0.06), rgba(255,255,255,0) 30%);
+  }
+  .phone[data-look="hasselblad"] .scene {
+    filter: saturate(0.92) contrast(1.08) brightness(1.01);
+  }
+  .phone[data-look="mono"] .look-overlay {
+    opacity: 1;
+    background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,0.55) 100%);
+  }
+  .phone[data-look="mono"] .scene {
+    filter: grayscale(1) contrast(1.1) brightness(0.96);
+  }
+  .hud {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 24px 20px 22px;
+  }
+  .top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+  .pill {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 11px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.34);
+    border: 1px solid rgba(255,255,255,0.22);
+    backdrop-filter: blur(12px);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #e9dcc4;
+    box-shadow: 0 0 8px rgba(233,220,196,0.8);
+  }
+  .icon-btn {
+    pointer-events: auto;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(0,0,0,0.34);
+    border: 1px solid rgba(255,255,255,0.22);
+    backdrop-filter: blur(12px);
+    color: white;
+  }
+  .icon-btn.on {
+    background: rgba(255,255,255,0.88);
+    color: #111;
+  }
+  .bottom {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .glass-btn {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 13px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.34);
+    border: 1px solid rgba(255,255,255,0.22);
+    backdrop-filter: blur(12px);
+    color: white;
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .shutter {
+    pointer-events: auto;
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    border: 0;
+    background: transparent;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .shutter .ring {
+    width: 74px;
+    height: 74px;
+    border-radius: 50%;
+    border: 2.5px solid rgba(255,255,255,0.92);
+    display: grid;
+    place-items: center;
+    transition: transform 120ms ease, background 120ms ease;
+  }
+  .shutter .inside {
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 120ms ease, background 120ms ease;
+  }
+  .shutter:active .ring {
+    transform: scale(0.96);
+    background: rgba(255,255,255,0.16);
+  }
+  .shutter:active .inside {
+    transform: scale(0.9);
+  }
+  .manual-panel {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    z-index: 30;
+    padding: 16px;
+    border-radius: 26px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(24px) saturate(1.2);
+    box-shadow: 0 24px 80px rgba(0,0,0,0.55);
+    transform: translateY(130%);
+    opacity: 0;
+    transition: transform 320ms cubic-bezier(.2,.8,.2,1), opacity 220ms ease;
+  }
+  .phone.manual-open .manual-panel {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .panel-head h2 {
+    margin: 0;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+  }
+  .state {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    padding: 5px 8px;
+    border-radius: 999px;
+    color: rgba(255,255,255,0.7);
+    background: rgba(255,255,255,0.10);
+  }
+  .state.on {
+    color: #111;
+    background: rgba(255,255,255,0.9);
+  }
+  .looks {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .look-btn {
+    pointer-events: auto;
+    border: 0;
+    border-radius: 999px;
+    padding: 6px 9px;
+    font-size: 10px;
+    font-weight: 650;
+    cursor: pointer;
+    background: rgba(255,255,255,0.10);
+    color: rgba(255,255,255,0.78);
+  }
+  .look-btn.active {
+    background: rgba(255,255,255,0.92);
+    color: #111;
+  }
+  .slider-row {
+    margin-bottom: 11px;
+  }
+  .slider-row:last-child { margin-bottom: 0; }
+  .slider-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 5px;
+    font-size: 11px;
+  }
+  .slider-top span:first-child { color: rgba(255,255,255,0.72); }
+  .slider-top span:last-child {
+    color: rgba(255,255,255,0.48);
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] {
+    width: 100%;
+    height: 18px;
+    margin: 0;
+    appearance: none;
+    background: transparent;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.22);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 1px 6px rgba(0,0,0,0.4);
+  }
+  .panel-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 12px;
+    font-size: 9px;
+    color: rgba(255,255,255,0.38);
+  }
+  .auto-btn {
+    pointer-events: auto;
+    border: 0;
+    border-radius: 999px;
+    padding: 6px 10px;
+    background: rgba(255,255,255,0.10);
+    color: rgba(255,255,255,0.75);
+    font-size: 10px;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 212px;
+    transform: translate(-50%, 8px);
+    z-index: 50;
+    padding: 9px 13px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.68);
+    border: 1px solid rgba(255,255,255,0.16);
+    backdrop-filter: blur(14px);
+    font-size: 11px;
+    font-weight: 650;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 180ms ease;
+  }
+  .phone.saved .toast {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  .flash {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: white;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .phone.shooting .flash {
+    animation: flash 260ms ease-out;
+  }
+  @keyframes flash {
+    0% { opacity: 0.85; }
+    100% { opacity: 0; }
+  }
+  @media (max-width: 520px) {
+    body { padding: 14px; }
+    .hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="hint">Lumen — stills camera / UI direction</div>
+  <div class="phone" id="phone" data-look="hasselblad">
+    <div class="screen">
+      <div class="scene"></div>
+      <div class="mountains"></div>
+      <div class="vignette"></div>
+      <div class="look"></div>
+      <div class="grain"></div>
+
+      <div class="hud">
+        <div class="top">
+          <div class="pill"><span class="dot"></span><span id="modeLabel">PRO</span></div>
+          <div class="icon-btn on" id="gridBtn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bottom">
+          <div class="row">
+            <button class="glass-btn" id="manualBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M4 7h9M17 7h3M4 12h3M11 12h10M4 17h12M18 17h2"/>
+                <circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="17" r="2"/>
+              </svg>
+              Manual
+            </button>
+            <button class="shutter" id="shutter" aria-label="Capture">
+              <span class="ring"><span class="inside"></span></span>
+            </button>
+            <button class="glass-btn" id="lookBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H13a2 2 0 0 1 0-4h4a4 4 0 0 0 0-8z"/>
+                <circle cx="7.5" cy="10.5" r="1"/><circle cx="11" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/>
+              </svg>
+              Look
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="manual-panel">
+        <div class="panel-head">
+          <h2>Manual</h2>
+          <div class="state" id="stateLabel">OFF</div>
+        </div>
+
+        <div class="looks">
+          <button class="look-btn active" data-look-btn="hasselblad">Hasselblad-inspired</button>
+          <button class="look-btn" data-look-btn="lumen">Lumen</button>
+          <button class="look-btn" data-look-btn="mono">Mono</button>
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-top"><span>ISO</span><span id="isoVal">Auto</span></div>
+          <input id="iso" type="range" min="1" max="3200" value="100">
+        </div>
+        <div class="slider-row">
+          <div class="slider-top"><span>Shutter</span><span id="shutterVal">Auto</span></div>
+          <input id="shutter" type="range" min="0" max="1000" value="700">
+        </div>
+        <div class="slider-row">
+          <div class="slider-top"><span>Focus</span><span id="focusVal">50</span></div>
+          <input id="focus" type="range" min="0" max="100" value="50">
+        </div>
+        <div class="slider-row">
+          <div class="slider-top"><span>White balance</span><span id="wbVal">5000K</span></div>
+          <input id="wb" type="range" min="2500" max="10000" value="5000">
+        </div>
+
+        <div class="panel-foot">
+          <span>Drag to adjust</span>
+          <button class="auto-btn" id="autoBtn">Auto</button>
+        </div>
+      </div>
+
+      <div class="toast">Saved</div>
+      <div class="flash"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const phone = document.getElementById('phone');
+  const modeLabel = document.getElementById('modeLabel');
+  const manualBtn = document.getElementById('manualBtn');
+  const stateLabel = document.getElementById('stateLabel');
+  const gridBtn = document.getElementById('gridBtn');
+  const lookBtn = document.getElementById('lookBtn');
+  const shutter = document.getElementById('shutter');
+  const autoBtn = document.getElementById('autoBtn');
+
+  const iso = document.getElementById('iso');
+  const shutterInput = document.getElementById('shutter');
+  const focus = document.getElementById('focus');
+  const wb = document.getElementById('wb');
+  const isoVal = document.getElementById('isoVal');
+  const shutterVal = document.getElementById('shutterVal');
+  const focusVal = document.getElementById('focusVal');
+  const wbVal = document.getElementById('wbVal');
+
+  let manual = false;
+  let look = 'hasselblad';
+
+  const shutters = [1/8000,1/4000,1/2000,1/1000,1/500,1/250,1/125,1/60,1/30,1/15,1/8,1/4,1/2,1];
+  function shutterText(v) {
+    if (!v) return 'Auto';
+    if (v >= 1) return v.toFixed(2) + 's';
+    return '1/' + Math.round(1/v);
+  }
+
+  function updateLook() {
+    phone.dataset.look = look;
+    document.querySelectorAll('[data-look-btn]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.lookBtn === look);
+    });
+  }
+
+  function updateManualUI() {
+    stateLabel.textContent = manual ? 'ON' : 'OFF';
+    stateLabel.classList.toggle('on', manual);
+    manualBtn.innerHTML = (manual ? '✓ Done' : 'Manual') + 
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left:2px"><path d="M4 7h9M17 7h3M4 12h3M11 12h10M4 17h12M18 17h2"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="17" r="2"/></svg>';
+  }
+
+  manualBtn.addEventListener('click', () => {
+    manual = !manual;
+    phone.classList.toggle('manual-open', manual);
+    updateManualUI();
+  });
+
+  autoBtn.addEventListener('click', () => {
+    manual = false;
+    phone.classList.remove('manual-open');
+    updateManualUI();
+    iso.value = 100;
+    shutterInput.value = 700;
+    focus.value = 50;
+    wb.value = 5000;
+    updateReadouts();
+  });
+
+  document.querySelectorAll('[data-look-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      look = btn.dataset.lookBtn;
+      updateLook();
+    });
+  });
+
+  lookBtn.addEventListener('click', () => {
+    const order = ['hasselblad', 'lumen', 'mono'];
+    look = order[(order.indexOf(look) + 1) % order.length];
+    updateLook();
+  });
+
+  gridBtn.addEventListener('click', () => {
+    gridBtn.classList.toggle('on');
+  });
+
+  function updateReadouts() {
+    isoVal.textContent = manual ? iso.value : 'Auto';
+    const s = Number(shutterInput.value);
+    shutterVal.textContent = manual ? shutterText(shutters[Math.round(s / 1000 * (shutters.length - 1))]) : 'Auto';
+    focusVal.textContent = manual ? focus.value : '50';
+    wbVal.textContent = manual ? wb.value + 'K' : '5000K';
+  }
+
+  [iso, shutterInput, focus, wb].forEach(el => el.addEventListener('input', updateReadouts));
+
+  shutter.addEventListener('click', () => {
+    phone.classList.remove('saved');
+    void phone.offsetWidth;
+    phone.classList.add('shooting');
+    setTimeout(() => {
+      phone.classList.remove('shooting');
+      phone.classList.add('saved');
+      setTimeout(() => phone.classList.remove('saved'), 1400);
+    }, 120);
+  });
+
+  updateLook();
+  updateManualUI();
+  updateReadouts();
+</script>
+</body>
+</html>

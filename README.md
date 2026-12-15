@@ -1,0 +1,68 @@
+# Lumen — stills camera for iPhone
+
+A focused, stills-only camera app built with SwiftUI and AVFoundation. Working title: **Lumen**.
+
+This is the first implementation scaffold: full-screen viewfinder, JPEG capture with a color look, ProRAW capture on supported iPhone 17 Pro configurations, manual exposure/focus/white balance, grid overlay, and saving to Photos plus app documents.
+
+## What is implemented
+
+- Full-screen `AVCaptureVideoPreviewLayer` in a SwiftUI shell.
+- Photo-only capture with `AVCapturePhotoOutput`.
+- JPEG output with one of three Core Image looks:
+  - **Lumen** — neutral, clean
+  - **Hasselblad-inspired** — warm highlights, slightly reduced saturation, gentle clarity/vignette
+  - **Mono** — monochrome with contrast and vignette
+- ProRAW 48MP capture on the main camera at 1x when the device/format supports it.
+- Manual ISO, shutter, focus, and white balance controls.
+- Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
+- Grid overlay.
+- Saves to the Photos library and to `Documents/Lumen/`.
+
+## What is intentionally not in this first pass
+
+- No lens switching in the UI. `CameraManager.switchLens(position:)` exists, but the camera screen currently uses the wide-angle camera.
+- No focus peaking, false color, zebras, histogram, or tap-to-focus AE/AF.
+- No Bayer RAW mode yet. This pass focuses on JPEG + Apple ProRAW.
+- ProRAW DNGs are saved ungraded; the color look is applied to JPEG exports. This preserves editing latitude.
+- No in-app gallery or editing screen yet.
+
+## Build it
+
+You need a Mac with Xcode to build/run an iOS app. This scaffold was written on Windows, so it has not been compiled here.
+
+1. Open Xcode.
+2. **File > New > Project > App**.
+3. Choose **SwiftUI**, **iPhone**, and name it `Lumen`.
+4. Replace the generated `ContentView.swift` with the `ContentView.swift` here.
+5. Add `CameraManager.swift`, `CameraPreview.swift`, `ColorGrade.swift`, `ManualControlsView.swift`, and `LumenCameraApp.swift` to the app target.
+6. Set the deployment target to iOS 17.0 or later. iPhone 17 Pro / current iOS is recommended for 48MP ProRAW.
+7. Add these keys to `Info.plist` if they are not already present:
+
+```xml
+<key>NSCameraUsageDescription</key>
+<string>Lumen uses the camera to capture photos.</string>
+<key>NSPhotoLibraryAddUsageDescription</key>
+<string>Lumen saves captured photos to your library.</string>
+```
+
+8. Run on a physical iPhone 17 Pro. The simulator does not provide a real camera.
+
+## Important camera facts
+
+- iPhone 17 Pro has 48MP main, ultra-wide, and telephoto cameras.
+- 48MP ProRAW is realistically limited to the main camera at 1x. Ultra-wide, telephoto, Night mode, flash, and macro captures are generally 12MP ProRAW.
+- Apple ProRAW is raw capture with Apple's processing/fusion, not a completely unprocessed sensor dump.
+- Bayer RAW via AVFoundation exists, but on 48MP quad-pixel sensors it is typically binned; full sensor resolution is available as ProRAW.
+- Third-party apps can use manual controls and ProRAW through AVFoundation, but cannot access every proprietary Apple camera pipeline.
+
+## Color processing
+
+The look is implemented with Core Image (`CIColorControls`, `CIColorMatrix`, `CIUnsharpMask`, `CIVignette`). It is an original, subjective "Hasselblad-inspired" grade, not Apple's or Hasselblad's proprietary color science. Tune the parameters in `ColorLook.params` to taste.
+
+## Next steps
+
+1. Wire tap-to-focus/exposure and a focus-peaking overlay.
+2. Add lens switching with 0.5x / 1x / 2x / 4x / 8x and correct ProRAW fallback per lens.
+3. Add histogram and zebra/false-color monitoring from video frames.
+4. Add an in-app gallery and non-destructive look adjustment for JPEG; for ProRAW, add a DNG processing/export step.
+5. Test capture latency, file sizes, thermal behavior, and storage pressure on a real device.
