@@ -11,7 +11,8 @@ struct CameraLens: Identifiable, Equatable {
 }
 
 final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate,
-                           AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate {
+                           AVCaptureVideoDataOutputSampleBufferDelegate,
+                           AVCaptureDataOutputSynchronizerDelegate {
     @Published private(set) var isSessionRunning = false
     @Published private(set) var hasCameraAccess = false
     @Published private(set) var isCapturing = false
@@ -42,6 +43,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     let previewModel = CameraPreviewModel()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let depthOutput = AVCaptureDepthDataOutput()
+    private var dataOutputSynchronizer: AVCaptureDataOutputSynchronizer?
 
     private var device: AVCaptureDevice?
     private var deviceInput: AVCaptureDeviceInput?
@@ -51,14 +53,14 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var currentCaptureLook: ColorLook = .hasselblad
     private var hasStarted = false
     private let previewQueue = DispatchQueue(label: "com.lumen.camera.preview")
-    private let depthQueue = DispatchQueue(label: "com.lumen.camera.depth")
     private let photoProcessingQueue = DispatchQueue(
         label: "com.lumen.camera.photo-processing",
         qos: .userInitiated
     )
     private let depthLock = NSLock()
-    private let previewContext = CIContext(options: [.cacheIntermediates: false])
-    private var latestDepthData: AVDepthData?
+    private let previewContext = ColorGrade.makeHardwareAcceleratedContext()
+    private let depthBlurFilter = CIFilter(name: "CIDepthBlurEffect")
+    private var latestDisparityImage: CIImage?
     private var previewLook: ColorLook = .hasselblad
     private var previewBokehEnabled = false
     private var previewBokehStrength: Double = 0.55
@@ -68,6 +70,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private let exposureRequestLock = NSLock()
     private var exposureRequestID = 0
     private var exposureUpdateWorkItem: DispatchWorkItem?
+    private var focusUpdateWorkItem: DispatchWorkItem?
+    private var whiteBalanceUpdateWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -135,8 +139,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 throw CameraError.cannotAddVideoOutput
             }
             session.addOutput(videoOutput)
-            videoOutput.setSampleBufferDelegate(self, queue: previewQueue)
             configureDepthOutput(for: wideAngleDevice)
+            configurePreviewOutputDelivery()
             configurePhotoOutput()
             updateAvailableLenses(position: .back, selectedDevice: wideAngleDevice)
             isConfigured = true
@@ -310,15 +314,30 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             session.addOutput(depthOutput)
         }
         depthOutput.isFilteringEnabled = true
-        depthOutput.setDelegate(self, callbackQueue: depthQueue)
         DispatchQueue.main.async {
             self.isDepthBokehAvailable = true
         }
     }
 
+    private func configurePreviewOutputDelivery() {
+        dataOutputSynchronizer?.setDelegate(nil, queue: nil)
+        dataOutputSynchronizer = nil
+        videoOutput.setSampleBufferDelegate(nil, queue: nil)
+        depthOutput.setDelegate(nil, callbackQueue: nil)
+
+        if session.outputs.contains(depthOutput) {
+            let synchronizer = AVCaptureDataOutputSynchronizer(dataOutputs: [videoOutput, depthOutput])
+            synchronizer.setDelegate(self, queue: previewQueue)
+            dataOutputSynchronizer = synchronizer
+        } else {
+            dataOutputSynchronizer = nil
+            videoOutput.setSampleBufferDelegate(self, queue: previewQueue)
+        }
+    }
+
     private func disableDepthBokeh() {
         depthLock.lock()
-        latestDepthData = nil
+        latestDisparityImage = nil
         depthLock.unlock()
         DispatchQueue.main.async {
             self.isDepthBokehAvailable = false
@@ -335,9 +354,39 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     func captureOutput(_ output: AVCaptureOutput,
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastPreviewRenderTime >= 1.0 / 15.0 else { return }
-        lastPreviewRenderTime = now
+        guard shouldRenderPreview() else { return }
+        renderPreview(from: sampleBuffer)
+    }
+
+    func dataOutputSynchronizer(
+        _ synchronizer: AVCaptureDataOutputSynchronizer,
+        didOutput synchronizedDataCollection: AVCaptureSynchronizedDataCollection
+    ) {
+        let synchronizedVideo = synchronizedDataCollection.synchronizedData(for: videoOutput)
+        guard let videoData = synchronizedVideo as? AVCaptureSynchronizedSampleBufferData,
+              !videoData.sampleBufferWasDropped,
+              shouldRenderPreview() else { return }
+
+        let synchronizedDepth = synchronizedDataCollection.synchronizedData(for: depthOutput)
+        if let depthData = synchronizedDepth as? AVCaptureSynchronizedDepthData,
+           !depthData.depthDataWasDropped {
+            let disparity = depthData.depthData.converting(
+                toDepthDataType: kCVPixelFormatType_DisparityFloat32
+            )
+            let disparityImage = CIImage(cvPixelBuffer: disparity.depthDataMap).oriented(.right)
+            depthLock.lock()
+            latestDisparityImage = disparityImage
+            depthLock.unlock()
+        } else {
+            depthLock.lock()
+            latestDisparityImage = nil
+            depthLock.unlock()
+        }
+
+        renderPreview(from: videoData.sampleBuffer)
+    }
+
+    private func renderPreview(from sampleBuffer: CMSampleBuffer) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         var image = CIImage(cvPixelBuffer: pixelBuffer).oriented(.right)
@@ -350,12 +399,13 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
         if previewBokehEnabled {
             depthLock.lock()
-            let depthData = latestDepthData
+            let disparityImage = latestDisparityImage
             depthLock.unlock()
-            if let depthData {
-                image = applyBokeh(to: image, depthData: depthData)
+            if let disparityImage {
+                image = applyBokeh(to: image, disparityImage: disparityImage)
             }
         }
+
         image = ColorGrade.apply(previewLook, to: image, context: previewContext)
         guard let cgImage = previewContext.createCGImage(image, from: image.extent.integral) else { return }
         let previewImage = UIImage(cgImage: cgImage)
@@ -364,24 +414,26 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
     }
 
-    func depthDataOutput(_ output: AVCaptureDepthDataOutput,
-                         didOutput depthData: AVDepthData,
-                         timestamp: CMTime,
-                         connection: AVCaptureConnection) {
-        depthLock.lock()
-        latestDepthData = depthData
-        depthLock.unlock()
+    private func shouldRenderPreview() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPreviewRenderTime >= 1.0 / 30.0 else { return false }
+        lastPreviewRenderTime = now
+        return true
     }
 
-    private func applyBokeh(to image: CIImage, depthData: AVDepthData) -> CIImage {
-        let disparity = depthData.converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32)
-        let depthImage = CIImage(cvPixelBuffer: disparity.depthDataMap).oriented(.right)
-        let scaleX = image.extent.width / depthImage.extent.width
-        let scaleY = image.extent.height / depthImage.extent.height
-        let alignedDepth = depthImage
-            .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+    private func applyBokeh(to image: CIImage, disparityImage: CIImage) -> CIImage {
+        let scale = max(
+            image.extent.width / disparityImage.extent.width,
+            image.extent.height / disparityImage.extent.height
+        )
+        let scaledDepth = disparityImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let alignedDepth = scaledDepth
+            .transformed(by: CGAffineTransform(
+                translationX: image.extent.midX - scaledDepth.extent.midX,
+                y: image.extent.midY - scaledDepth.extent.midY
+            ))
             .cropped(to: image.extent)
-        guard let filter = CIFilter(name: "CIDepthBlurEffect") else { return image }
+        guard let filter = depthBlurFilter else { return image }
         filter.setValue(image, forKey: kCIInputImageKey)
         filter.setValue(alignedDepth, forKey: "inputDisparityImage")
         filter.setValue(NSNumber(value: 0.8), forKey: "inputAperture")
@@ -434,7 +486,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         isManual = enabled
         sessionQueue.async {
             if !enabled {
-                self.invalidatePendingExposureUpdates()
+                self.invalidatePendingCameraControlUpdates()
             }
             guard let device = self.device else { return }
             do {
@@ -474,6 +526,17 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         exposureRequestID += 1
         let requestID = exposureRequestID
         exposureRequestLock.unlock()
+
+        if Thread.isMainThread {
+            isoValue = iso
+            shutterValue = shutter
+        } else {
+            DispatchQueue.main.async {
+                guard self.isCurrentExposureRequest(requestID) else { return }
+                self.isoValue = iso
+                self.shutterValue = shutter
+            }
+        }
 
         sessionQueue.async {
             self.exposureUpdateWorkItem?.cancel()
@@ -527,7 +590,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 }
             }
             self.exposureUpdateWorkItem = workItem
-            self.sessionQueue.asyncAfter(deadline: .now() + 0.04, execute: workItem)
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.016, execute: workItem)
         }
     }
 
@@ -537,49 +600,65 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         return exposureRequestID == requestID
     }
 
-    private func invalidatePendingExposureUpdates() {
+    private func invalidatePendingCameraControlUpdates() {
         exposureRequestLock.lock()
         exposureRequestID += 1
         exposureRequestLock.unlock()
         exposureUpdateWorkItem?.cancel()
         exposureUpdateWorkItem = nil
+        focusUpdateWorkItem?.cancel()
+        focusUpdateWorkItem = nil
+        whiteBalanceUpdateWorkItem?.cancel()
+        whiteBalanceUpdateWorkItem = nil
     }
 
     func setFocus(_ value: Float) {
         let boundedValue = min(max(value, 0), 1)
         focusValue = boundedValue
         sessionQueue.async {
-            guard let device = self.device,
-                  device.isLockingFocusWithCustomLensPositionSupported else { return }
-            do {
-                try device.lockForConfiguration()
-                if device.isFocusModeSupported(.locked) {
-                    device.setFocusModeLocked(lensPosition: boundedValue)
+            self.focusUpdateWorkItem?.cancel()
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self,
+                      let device = self.device,
+                      device.isLockingFocusWithCustomLensPositionSupported else { return }
+                do {
+                    try device.lockForConfiguration()
+                    if device.isFocusModeSupported(.locked) {
+                        device.setFocusModeLocked(lensPosition: boundedValue)
+                    }
+                    device.unlockForConfiguration()
+                } catch {
+                    // Ignore unsupported lens positions.
                 }
-                device.unlockForConfiguration()
-            } catch {
-                // Ignore unsupported lens positions.
             }
+            self.focusUpdateWorkItem = workItem
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.016, execute: workItem)
         }
     }
 
     func setWhiteBalance(temperature: Int, tint: Int = 0) {
         whiteBalanceValue = temperature
         sessionQueue.async {
-            guard let device = self.device,
-                  device.isWhiteBalanceModeSupported(.locked) else { return }
-            do {
-                try device.lockForConfiguration()
-                let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
-                    temperature: Float(temperature),
-                    tint: Float(tint)
-                )
-                let gains = device.deviceWhiteBalanceGains(for: values)
-                device.setWhiteBalanceModeLocked(with: gains)
-                device.unlockForConfiguration()
-            } catch {
-                // Ignore white-balance values outside the lens range.
+            self.whiteBalanceUpdateWorkItem?.cancel()
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self,
+                      let device = self.device,
+                      device.isWhiteBalanceModeSupported(.locked) else { return }
+                do {
+                    try device.lockForConfiguration()
+                    let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
+                        temperature: Float(temperature),
+                        tint: Float(tint)
+                    )
+                    let gains = device.deviceWhiteBalanceGains(for: values)
+                    device.setWhiteBalanceModeLocked(with: gains)
+                    device.unlockForConfiguration()
+                } catch {
+                    // Ignore white-balance values outside the lens range.
+                }
             }
+            self.whiteBalanceUpdateWorkItem = workItem
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.016, execute: workItem)
         }
     }
 
@@ -590,7 +669,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     throw CameraError.lensUnavailable
                 }
                 guard newDevice.uniqueID != self.device?.uniqueID else { return }
-                self.invalidatePendingExposureUpdates()
+                self.invalidatePendingCameraControlUpdates()
                 try self.configureCaptureFormat(for: newDevice)
                 let newInput = try AVCaptureDeviceInput(device: newDevice)
                 let oldInput = self.deviceInput
@@ -611,6 +690,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 self.configureDepthOutput(for: newDevice)
                 self.configurePhotoOutput()
                 self.session.commitConfiguration()
+                self.configurePreviewOutputDelivery()
                 DispatchQueue.main.async {
                     self.selectedLensID = lensID
                 }

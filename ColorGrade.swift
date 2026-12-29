@@ -1,4 +1,5 @@
 import CoreImage
+import Metal
 import UIKit
 
 enum ColorLook: String, CaseIterable, Identifiable {
@@ -38,7 +39,15 @@ enum ColorLook: String, CaseIterable, Identifiable {
 }
 
 enum ColorGrade {
-    private static let exportContext = CIContext(options: [.cacheIntermediates: false])
+    private static let exportContext = makeHardwareAcceleratedContext()
+
+    static func makeHardwareAcceleratedContext() -> CIContext {
+        let options: [CIContextOption: Any] = [.cacheIntermediates: false]
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            return CIContext(options: options)
+        }
+        return CIContext(mtlDevice: device, options: options)
+    }
 
     static func apply(_ look: ColorLook, to image: CIImage, context: CIContext) -> CIImage {
         var current = image
@@ -90,7 +99,7 @@ enum ColorGrade {
     }
 
     static func apply(_ look: ColorLook, to image: CIImage) -> CIImage {
-        apply(look, to: image, context: CIContext())
+        apply(look, to: image, context: exportContext)
     }
 
     static func cgImage(_ look: ColorLook, from image: CIImage, context: CIContext) -> CGImage? {
@@ -121,8 +130,7 @@ enum ColorGrade {
     }
 
     static func cgImage(_ look: ColorLook, from sourceCGImage: CGImage) -> CGImage? {
-        let context = CIContext()
         let image = CIImage(cgImage: sourceCGImage)
-        return Self.cgImage(look, from: image, context: context)
+        return Self.cgImage(look, from: image, context: exportContext)
     }
 }

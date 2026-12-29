@@ -7,7 +7,7 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
 ## What is implemented
 
 - Full-screen live camera preview with the selected color look rendered on preview frames.
-- Depth-aware live bokeh controls when the selected high-resolution camera format supports depth data.
+- Depth-aware live bokeh synchronizes depth and video frames, then uses Core Image's `CIDepthBlurEffect` with an aspect-preserved disparity map at preview cadence to keep subject/background boundaries aligned efficiently.
 - Photo-only capture with `AVCapturePhotoOutput`.
 - JPEG output with one of three Core Image looks:
   - **Lumen** — neutral, clean
@@ -21,6 +21,7 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
 - Applies full-resolution JPEG looks through a reused Core Image context and JPEG encoder to avoid materializing full-resolution bitmap copies; if grading fails, the original capture is still saved.
+- Preview and export Core Image contexts use Metal when available. Slider readouts update immediately, while camera-control requests are coalesced on the session queue to avoid stale work piling up.
 - The manual controls panel has an explicit close button in its header.
 
 ## What is intentionally not in this first pass
