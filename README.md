@@ -12,13 +12,14 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
   - **Lumen** — neutral, clean
   - **Hasselblad-inspired** — warm highlights, slightly reduced saturation, gentle clarity/vignette
   - **Mono** — monochrome with contrast and vignette
-- ProRAW capture at the largest supported resolution for the selected lens, including 48MP on the main camera when available; unsupported lenses fall back to JPEG.
+- JPEG capture is limited to the largest supported resolution at or below 12MP to keep processing memory predictable. ProRAW uses the largest supported resolution when available; unsupported lenses fall back to JPEG.
 - Manual ISO, shutter, focus, and white balance controls.
 - Rear ultra-wide, wide, and telephoto lens selection when available on the device.
 - Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
 - Applies JPEG looks through Core Image's JPEG encoder to avoid materializing full-resolution bitmap copies; if grading fails, the original capture is still saved.
+- The manual controls panel has an explicit close button in its header.
 
 ## What is intentionally not in this first pass
 
