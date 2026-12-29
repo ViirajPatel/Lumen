@@ -59,6 +59,9 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var lastPreviewRenderTime = 0.0
 
     private let sessionQueue = DispatchQueue(label: "com.lumen.camera.session")
+    private let exposureRequestLock = NSLock()
+    private var exposureRequestID = 0
+    private var exposureUpdateWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -415,6 +418,9 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     func setManual(_ enabled: Bool) {
         isManual = enabled
         sessionQueue.async {
+            if !enabled {
+                self.invalidatePendingExposureUpdates()
+            }
             guard let device = self.device else { return }
             do {
                 try device.lockForConfiguration()
@@ -449,39 +455,67 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     func setExposure(iso: Int, shutter: Double) {
         guard iso > 0, shutter > 0 else { return }
 
+        exposureRequestLock.lock()
+        exposureRequestID += 1
+        let requestID = exposureRequestID
+        exposureRequestLock.unlock()
+
         sessionQueue.async {
-            guard let device = self.device else { return }
-            do {
-                try device.lockForConfiguration()
-                if device.isExposureModeSupported(.custom) {
-                    let requestedDuration = CMTimeMakeWithSeconds(
-                        shutter,
-                        preferredTimescale: 1_000_000_000
-                    )
-                    let minDuration = device.activeFormat.minExposureDuration
-                    let maxDuration = device.activeFormat.maxExposureDuration
-                    let duration: CMTime
-                    if CMTimeCompare(requestedDuration, minDuration) < 0 {
-                        duration = minDuration
-                    } else if CMTimeCompare(requestedDuration, maxDuration) > 0 {
-                        duration = maxDuration
-                    } else {
-                        duration = requestedDuration
-                    }
-                    let boundedISO = min(max(Float(iso), device.activeFormat.minISO),
-                                         device.activeFormat.maxISO)
-                    device.setExposureModeCustom(duration: duration, iso: boundedISO) { actualDuration in
-                        DispatchQueue.main.async {
-                            self.isoValue = Int(boundedISO)
-                            self.shutterValue = CMTimeGetSeconds(actualDuration)
+            self.exposureUpdateWorkItem?.cancel()
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self,
+                      self.isCurrentExposureRequest(requestID),
+                      let device = self.device else { return }
+                do {
+                    try device.lockForConfiguration()
+                    if device.isExposureModeSupported(.custom) {
+                        let requestedDuration = CMTimeMakeWithSeconds(
+                            shutter,
+                            preferredTimescale: 1_000_000_000
+                        )
+                        let minDuration = device.activeFormat.minExposureDuration
+                        let maxDuration = device.activeFormat.maxExposureDuration
+                        let duration: CMTime
+                        if CMTimeCompare(requestedDuration, minDuration) < 0 {
+                            duration = minDuration
+                        } else if CMTimeCompare(requestedDuration, maxDuration) > 0 {
+                            duration = maxDuration
+                        } else {
+                            duration = requestedDuration
+                        }
+                        let boundedISO = min(max(Float(iso), device.activeFormat.minISO),
+                                             device.activeFormat.maxISO)
+                        device.setExposureModeCustom(duration: duration, iso: boundedISO) { actualDuration in
+                            guard self.isCurrentExposureRequest(requestID) else { return }
+                            DispatchQueue.main.async {
+                                guard self.isCurrentExposureRequest(requestID) else { return }
+                                self.isoValue = Int(boundedISO)
+                                self.shutterValue = CMTimeGetSeconds(actualDuration)
+                            }
                         }
                     }
+                    device.unlockForConfiguration()
+                } catch {
+                    // Ignore invalid manual values for this lens/format.
                 }
-                device.unlockForConfiguration()
-            } catch {
-                // Ignore invalid manual values for this lens/format.
             }
+            self.exposureUpdateWorkItem = workItem
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.04, execute: workItem)
         }
+    }
+
+    private func isCurrentExposureRequest(_ requestID: Int) -> Bool {
+        exposureRequestLock.lock()
+        defer { exposureRequestLock.unlock() }
+        return exposureRequestID == requestID
+    }
+
+    private func invalidatePendingExposureUpdates() {
+        exposureRequestLock.lock()
+        exposureRequestID += 1
+        exposureRequestLock.unlock()
+        exposureUpdateWorkItem?.cancel()
+        exposureUpdateWorkItem = nil
     }
 
     func setFocus(_ value: Float) {
@@ -529,6 +563,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     throw CameraError.lensUnavailable
                 }
                 guard newDevice.uniqueID != self.device?.uniqueID else { return }
+                self.invalidatePendingExposureUpdates()
                 try self.configureCaptureFormat(for: newDevice)
                 let newInput = try AVCaptureDeviceInput(device: newDevice)
                 let oldInput = self.deviceInput
