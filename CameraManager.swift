@@ -58,7 +58,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         qos: .userInitiated
     )
     private let depthLock = NSLock()
-    private let previewContext = CIContext(options: [.cacheIntermediates: false])
+    private let previewContext = ColorGrade.makeHardwareAcceleratedContext()
     private let depthBlurFilter = CIFilter(name: "CIDepthBlurEffect")
     private var latestDisparityImage: CIImage?
     private var previewLook: ColorLook = .hasselblad
@@ -70,6 +70,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private let exposureRequestLock = NSLock()
     private var exposureRequestID = 0
     private var exposureUpdateWorkItem: DispatchWorkItem?
+    private var focusUpdateWorkItem: DispatchWorkItem?
+    private var whiteBalanceUpdateWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -360,13 +362,13 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         _ synchronizer: AVCaptureDataOutputSynchronizer,
         didOutput synchronizedDataCollection: AVCaptureSynchronizedDataCollection
     ) {
-        guard let videoData = synchronizedDataCollection.synchronizedData(for: videoOutput)
-                as? AVCaptureSynchronizedSampleBufferData,
+        let synchronizedVideo = synchronizedDataCollection.synchronizedData(for: videoOutput)
+        guard let videoData = synchronizedVideo as? AVCaptureSynchronizedSampleBufferData,
               !videoData.sampleBufferWasDropped,
               shouldRenderPreview() else { return }
 
-        if let depthData = synchronizedDataCollection.synchronizedData(for: depthOutput)
-            as? AVCaptureSynchronizedDepthData,
+        let synchronizedDepth = synchronizedDataCollection.synchronizedData(for: depthOutput)
+        if let depthData = synchronizedDepth as? AVCaptureSynchronizedDepthData,
            !depthData.depthDataWasDropped {
             let disparity = depthData.depthData.converting(
                 toDepthDataType: kCVPixelFormatType_DisparityFloat32
@@ -414,7 +416,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     private func shouldRenderPreview() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastPreviewRenderTime >= 1.0 / 15.0 else { return false }
+        guard now - lastPreviewRenderTime >= 1.0 / 30.0 else { return false }
         lastPreviewRenderTime = now
         return true
     }
@@ -484,7 +486,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         isManual = enabled
         sessionQueue.async {
             if !enabled {
-                self.invalidatePendingExposureUpdates()
+                self.invalidatePendingCameraControlUpdates()
             }
             guard let device = self.device else { return }
             do {
@@ -524,6 +526,17 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         exposureRequestID += 1
         let requestID = exposureRequestID
         exposureRequestLock.unlock()
+
+        if Thread.isMainThread {
+            isoValue = iso
+            shutterValue = shutter
+        } else {
+            DispatchQueue.main.async {
+                guard self.isCurrentExposureRequest(requestID) else { return }
+                self.isoValue = iso
+                self.shutterValue = shutter
+            }
+        }
 
         sessionQueue.async {
             self.exposureUpdateWorkItem?.cancel()
@@ -577,7 +590,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 }
             }
             self.exposureUpdateWorkItem = workItem
-            self.sessionQueue.asyncAfter(deadline: .now() + 0.04, execute: workItem)
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.016, execute: workItem)
         }
     }
 
@@ -587,49 +600,65 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         return exposureRequestID == requestID
     }
 
-    private func invalidatePendingExposureUpdates() {
+    private func invalidatePendingCameraControlUpdates() {
         exposureRequestLock.lock()
         exposureRequestID += 1
         exposureRequestLock.unlock()
         exposureUpdateWorkItem?.cancel()
         exposureUpdateWorkItem = nil
+        focusUpdateWorkItem?.cancel()
+        focusUpdateWorkItem = nil
+        whiteBalanceUpdateWorkItem?.cancel()
+        whiteBalanceUpdateWorkItem = nil
     }
 
     func setFocus(_ value: Float) {
         let boundedValue = min(max(value, 0), 1)
         focusValue = boundedValue
         sessionQueue.async {
-            guard let device = self.device,
-                  device.isLockingFocusWithCustomLensPositionSupported else { return }
-            do {
-                try device.lockForConfiguration()
-                if device.isFocusModeSupported(.locked) {
-                    device.setFocusModeLocked(lensPosition: boundedValue)
+            self.focusUpdateWorkItem?.cancel()
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self,
+                      let device = self.device,
+                      device.isLockingFocusWithCustomLensPositionSupported else { return }
+                do {
+                    try device.lockForConfiguration()
+                    if device.isFocusModeSupported(.locked) {
+                        device.setFocusModeLocked(lensPosition: boundedValue)
+                    }
+                    device.unlockForConfiguration()
+                } catch {
+                    // Ignore unsupported lens positions.
                 }
-                device.unlockForConfiguration()
-            } catch {
-                // Ignore unsupported lens positions.
             }
+            self.focusUpdateWorkItem = workItem
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.016, execute: workItem)
         }
     }
 
     func setWhiteBalance(temperature: Int, tint: Int = 0) {
         whiteBalanceValue = temperature
         sessionQueue.async {
-            guard let device = self.device,
-                  device.isWhiteBalanceModeSupported(.locked) else { return }
-            do {
-                try device.lockForConfiguration()
-                let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
-                    temperature: Float(temperature),
-                    tint: Float(tint)
-                )
-                let gains = device.deviceWhiteBalanceGains(for: values)
-                device.setWhiteBalanceModeLocked(with: gains)
-                device.unlockForConfiguration()
-            } catch {
-                // Ignore white-balance values outside the lens range.
+            self.whiteBalanceUpdateWorkItem?.cancel()
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self,
+                      let device = self.device,
+                      device.isWhiteBalanceModeSupported(.locked) else { return }
+                do {
+                    try device.lockForConfiguration()
+                    let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
+                        temperature: Float(temperature),
+                        tint: Float(tint)
+                    )
+                    let gains = device.deviceWhiteBalanceGains(for: values)
+                    device.setWhiteBalanceModeLocked(with: gains)
+                    device.unlockForConfiguration()
+                } catch {
+                    // Ignore white-balance values outside the lens range.
+                }
             }
+            self.whiteBalanceUpdateWorkItem = workItem
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.016, execute: workItem)
         }
     }
 
@@ -640,7 +669,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     throw CameraError.lensUnavailable
                 }
                 guard newDevice.uniqueID != self.device?.uniqueID else { return }
-                self.invalidatePendingExposureUpdates()
+                self.invalidatePendingCameraControlUpdates()
                 try self.configureCaptureFormat(for: newDevice)
                 let newInput = try AVCaptureDeviceInput(device: newDevice)
                 let oldInput = self.deviceInput

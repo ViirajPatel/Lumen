@@ -21,6 +21,7 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
 - Applies full-resolution JPEG looks through a reused Core Image context and JPEG encoder to avoid materializing full-resolution bitmap copies; if grading fails, the original capture is still saved.
+- Preview and export Core Image contexts use Metal when available. Slider readouts update immediately, while camera-control requests are coalesced on the session queue to avoid stale work piling up.
 - The manual controls panel has an explicit close button in its header.
 
 ## What is intentionally not in this first pass
