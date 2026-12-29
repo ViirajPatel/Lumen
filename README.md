@@ -12,15 +12,15 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
   - **Lumen** — neutral, clean
   - **Hasselblad-inspired** — warm highlights, slightly reduced saturation, gentle clarity/vignette
   - **Mono** — monochrome with contrast and vignette
-- ProRAW 48MP capture on the main camera at 1x when the device/format supports it.
+- ProRAW capture at the largest supported resolution for the selected lens, including 48MP on the main camera when available; unsupported lenses fall back to JPEG.
 - Manual ISO, shutter, focus, and white balance controls.
+- Rear ultra-wide, wide, and telephoto lens selection when available on the device.
 - Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
 - Grid overlay.
-- Saves to the Photos library and to `Documents/Lumen/`.
+- Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
 
 ## What is intentionally not in this first pass
 
-- No lens switching in the UI. `CameraManager.switchLens(position:)` exists, but the camera screen currently uses the wide-angle camera.
 - No focus peaking, false color, zebras, histogram, or tap-to-focus AE/AF.
 - No Bayer RAW mode yet. This pass focuses on JPEG + Apple ProRAW.
 - ProRAW DNGs are saved ungraded; the color look is applied to JPEG exports. This preserves editing latitude.
@@ -62,7 +62,7 @@ The look is implemented with Core Image (`CIColorControls`, `CIColorMatrix`, `CI
 ## Next steps
 
 1. Wire tap-to-focus/exposure and a focus-peaking overlay.
-2. Add lens switching with 0.5x / 1x / 2x / 4x / 8x and correct ProRAW fallback per lens.
+2. Add selectable digital zoom levels between the available optical lenses.
 3. Add histogram and zebra/false-color monitoring from video frames.
 4. Add an in-app gallery and non-destructive look adjustment for JPEG; for ProRAW, add a DNG processing/export step.
 5. Test capture latency, file sizes, thermal behavior, and storage pressure on a real device.
