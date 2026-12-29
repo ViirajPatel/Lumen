@@ -212,8 +212,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     if device.isFocusModeSupported(.continuousAutoFocus) {
                         device.focusMode = .continuousAutoFocus
                     }
-                    if device.isWhiteBalanceModeSupported(.auto) {
-                        device.whiteBalanceMode = .auto
+                    if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                        device.whiteBalanceMode = .continuousAutoWhiteBalance
                     }
                 }
                 device.unlockForConfiguration()
@@ -232,7 +232,10 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 try device.lockForConfiguration()
                 if device.isExposureModeSupported(.locked) {
                     device.exposureMode = .locked
-                    let requestedDuration = CMTimeMakeWithSeconds(shutter, 1_000_000_000)
+                    let requestedDuration = CMTimeMakeWithSeconds(
+                        shutter,
+                        preferredTimescale: 1_000_000_000
+                    )
                     let minDuration = device.activeFormat.minExposureDuration
                     let maxDuration = device.activeFormat.maxExposureDuration
                     let duration: CMTime
