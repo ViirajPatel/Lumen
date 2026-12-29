@@ -31,6 +31,7 @@ private func formattedShutter(_ value: Double) -> String {
 
 struct ManualControlsView: View {
     @ObservedObject var camera: CameraManager
+    let onClose: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -47,6 +48,15 @@ struct ManualControlsView: View {
                         in: Capsule()
                     )
                     .foregroundStyle(camera.isManual ? Color.black.opacity(0.8) : Color.white.opacity(0.7))
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .frame(width: 30, height: 30)
+                        .background(.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close manual controls")
             }
 
             HStack {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Photos
 import UIKit
 
@@ -34,6 +35,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var lensDevices: [String: AVCaptureDevice] = [:]
     private var isConfigured = false
     private var currentCaptureIsRAW = false
+    private var currentCaptureLook: ColorLook = .hasselblad
     private var hasStarted = false
 
     private let sessionQueue = DispatchQueue(label: "com.lumen.camera.session")
@@ -103,15 +105,40 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     }
 
     private func configurePhotoOutput() {
-        guard let device,
-              let maxDimensions = device.activeFormat.supportedMaxPhotoDimensions.max(by: {
-                  ($0.width * $0.height) < ($1.width * $1.height)
-              }) else {
+        guard let device else {
             photoOutput.isAppleProRAWEnabled = false
             return
         }
-        photoOutput.isAppleProRAWEnabled = isProRAW && photoOutput.isAppleProRAWSupported
-        photoOutput.maxPhotoDimensions = maxDimensions
+        let supportedDimensions = device.activeFormat.supportedMaxPhotoDimensions
+        guard !supportedDimensions.isEmpty else {
+            photoOutput.isAppleProRAWEnabled = false
+            return
+        }
+
+        let pixelCount: (CMVideoDimensions) -> Int64 = {
+            Int64($0.width) * Int64($0.height)
+        }
+        let largestDimensions = supportedDimensions.max {
+            pixelCount($0) < pixelCount($1)
+        }
+        let jpegDimensions = supportedDimensions
+            .filter { pixelCount($0) <= 12_000_000 }
+            .max { pixelCount($0) < pixelCount($1) } ?? supportedDimensions.min {
+                pixelCount($0) < pixelCount($1)
+            }
+        guard let largestDimensions, let jpegDimensions else {
+            photoOutput.isAppleProRAWEnabled = false
+            return
+        }
+
+        let supportsProRAW = photoOutput.isAppleProRAWSupported
+            && photoOutput.availableRawPhotoPixelFormatTypes.contains {
+                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+            }
+        let useProRAW = isProRAW && supportsProRAW
+        photoOutput.isAppleProRAWEnabled = false
+        photoOutput.maxPhotoDimensions = useProRAW ? largestDimensions : jpegDimensions
+        photoOutput.isAppleProRAWEnabled = useProRAW
     }
 
     func setProRAW(_ enabled: Bool) {
@@ -129,26 +156,37 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
         isCapturing = true
         currentCaptureIsRAW = false
+        currentCaptureLook = selectedLook
         lastPhotoURL = nil
         errorMessage = nil
 
-        let settings: AVCapturePhotoSettings
-        if isProRAW,
-           photoOutput.isAppleProRAWEnabled,
-           let rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
-               AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
-           }) {
-            settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
-            settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
-            currentCaptureIsRAW = true
-        } else {
-            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-            settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
-        }
+        sessionQueue.async {
+            guard self.session.isRunning else {
+                DispatchQueue.main.async {
+                    self.isCapturing = false
+                    self.errorMessage = "The camera stopped before the photo could be captured."
+                }
+                return
+            }
 
-        settings.photoQualityPrioritization = .quality
-        settings.flashMode = .off
-        photoOutput.capturePhoto(with: settings, delegate: self)
+            let rawFormat = self.photoOutput.availableRawPhotoPixelFormatTypes.first {
+                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+            }
+            let settings: AVCapturePhotoSettings
+            if self.isProRAW,
+               self.photoOutput.isAppleProRAWEnabled,
+               let rawFormat {
+                settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
+                self.currentCaptureIsRAW = true
+            } else {
+                settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            }
+
+            settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+            settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
+            settings.flashMode = .off
+            self.photoOutput.capturePhoto(with: settings, delegate: self)
+        }
     }
 
     func setManual(_ enabled: Bool) {
@@ -370,7 +408,7 @@ extension CameraManager {
             } else {
                 try data.write(to: outputURL, options: .atomic)
                 do {
-                    guard let jpeg = try ColorGrade.jpegData(selectedLook, from: data) else {
+                    guard let jpeg = try ColorGrade.jpegData(currentCaptureLook, from: data) else {
                         throw CameraError.cannotProcessPhoto
                     }
                     try jpeg.write(to: outputURL, options: .atomic)

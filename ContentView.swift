@@ -32,9 +32,16 @@ struct ContentView: View {
             if showManual {
                 VStack {
                     Spacer()
-                    ManualControlsView(camera: camera)
-                        .padding(.bottom, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    ManualControlsView(
+                        camera: camera,
+                        onClose: {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                                showManual = false
+                            }
+                        }
+                    )
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 .animation(.spring(response: 0.35, dampingFraction: 0.82), value: showManual)
                 .ignoresSafeArea(edges: .bottom)
