@@ -11,6 +11,14 @@ struct ContentView: View {
             CameraPreview(session: camera.session)
                 .ignoresSafeArea()
 
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.15), .black.opacity(0.82)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
             gridOverlay
 
             VStack(spacing: 0) {
@@ -73,108 +81,81 @@ struct ContentView: View {
         }
         .onChange(of: camera.lastPhotoURL) { _, photoURL in
             if photoURL != nil {
-                withAnimation { toast = "Saved" }
+                withAnimation { toast = "Saved to Lumen" }
             }
         }
     }
 
     private var topBar: some View {
-        HStack {
-            Button {
-                camera.isProRAW.toggle()
-                camera.setProRAW(camera.isProRAW)
-            } label: {
-                Text(camera.isProRAW ? "PRO" : "AUTO")
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(.black.opacity(0.35), in: Capsule())
-                    .overlay(
-                        Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.8)
-                    )
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("LUMEN")
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .tracking(2.2)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(camera.isSessionRunning ? Color.green : Color.orange)
+                        .frame(width: 6, height: 6)
+                    Text(camera.isSessionRunning ? "READY TO SHOOT" : "STARTING CAMERA")
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .tracking(1.1)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
 
             Spacer()
 
-            Button {
-                camera.showGrid.toggle()
-            } label: {
-                Image(systemName: camera.showGrid ? "grid.3x3.fill" : "grid.3x3")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.black.opacity(0.35), in: Circle())
-                    .overlay(
-                        Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-                    )
+            HStack(spacing: 8) {
+                Button {
+                    camera.isProRAW.toggle()
+                    camera.setProRAW(camera.isProRAW)
+                } label: {
+                    Text(camera.isProRAW ? "RAW" : "JPEG")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(0.6)
+                        .foregroundStyle(camera.isProRAW ? .black : .white)
+                        .frame(height: 34)
+                        .padding(.horizontal, 12)
+                        .background(camera.isProRAW ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    camera.showGrid.toggle()
+                } label: {
+                    Image(systemName: "grid")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(camera.showGrid ? .black : .white)
+                        .frame(width: 34, height: 34)
+                        .background(camera.showGrid ? Color.white : Color.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
-        .padding(.vertical, 6)
-        .overlay(alignment: .top) {
-            LinearGradient(
-                colors: [.black.opacity(0.5), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 90)
-            .allowsHitTesting(false)
-        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(.white.opacity(0.12), lineWidth: 1)
+        )
     }
 
     private var bottomControls: some View {
-        VStack(spacing: 18) {
-            HStack {
-                Button {
-                    withAnimation { showManual.toggle() }
-                } label: {
-                    Label(showManual ? "Done" : "Manual",
-                          systemImage: showManual ? "check" : "slider.horizontal.3")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.black.opacity(0.35), in: Capsule())
-                        .overlay(
-                            Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-                        )
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-
-                Spacer()
-
-                Menu {
-                    Button("Lumen") { camera.selectedLook = .lumen }
-                    Button("Hasselblad-inspired") { camera.selectedLook = .hasselblad }
-                    Button("Mono") { camera.selectedLook = .mono }
-                } label: {
-                    Label("Look", systemImage: "paintpalette")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.black.opacity(0.35), in: Capsule())
-                        .overlay(
-                            Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-                        )
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-            }
-
+        VStack(spacing: 22) {
             if camera.availableLenses.count > 1 {
-                HStack(spacing: 12) {
+                HStack(spacing: 4) {
                     ForEach(camera.availableLenses) { lens in
                         Button {
                             camera.switchLens(to: lens.id)
                         } label: {
                             Text(lens.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(camera.selectedLensID == lens.id ? .black : .white)
-                                .frame(minWidth: 42, minHeight: 34)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(camera.selectedLensID == lens.id ? .black : .white.opacity(0.85))
+                                .frame(minWidth: 52, minHeight: 38)
                                 .background(
-                                    camera.selectedLensID == lens.id ? Color.white : Color.black.opacity(0.45),
+                                    camera.selectedLensID == lens.id ? Color.white : Color.clear,
                                     in: Capsule()
                                 )
                         }
@@ -182,30 +163,92 @@ struct ContentView: View {
                         .disabled(camera.isCapturing)
                     }
                 }
+                .padding(4)
+                .background(.black.opacity(0.4), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
             }
 
-            Button {
-                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                camera.capture()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Color.white.opacity(0.16))
-                    Circle()
-                        .stroke(Color.white.opacity(0.9), lineWidth: 2.5)
-                        .padding(5)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 58, height: 58)
+            HStack(alignment: .center) {
+                Button {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        showManual.toggle()
+                    }
+                } label: {
+                    controlButton(
+                        title: showManual ? "Done" : "Manual",
+                        symbol: showManual ? "checkmark" : "slider.horizontal.3",
+                        isSelected: showManual
+                    )
                 }
-                .frame(width: 82, height: 82)
-                .opacity(camera.isCapturing ? 0.7 : 1)
-            }
-            .buttonStyle(.plain)
-            .disabled(camera.isCapturing)
+                .buttonStyle(.plain)
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 18)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                    camera.capture()
+                } label: {
+                    ZStack {
+                        Circle().fill(.white.opacity(0.16))
+                        Circle().stroke(.white.opacity(0.9), lineWidth: 1.5).padding(4)
+                        Circle().fill(.white).padding(10)
+                        if camera.isCapturing {
+                            ProgressView()
+                                .tint(.black)
+                                .scaleEffect(0.8)
+                        }
+                    }
+                    .frame(width: 76, height: 76)
+                    .shadow(color: .black.opacity(0.3), radius: 14, y: 5)
+                }
+                .buttonStyle(.plain)
+                .disabled(camera.isCapturing || !camera.isSessionRunning)
+                .opacity(camera.isSessionRunning ? 1 : 0.55)
+                .accessibilityLabel(camera.isCapturing ? "Saving photo" : "Capture photo")
+
+                Spacer(minLength: 18)
+
+                Menu {
+                    ForEach(ColorLook.allCases) { look in
+                        Button {
+                            camera.selectedLook = look
+                        } label: {
+                            if camera.selectedLook == look {
+                                Label(look.name, systemImage: "checkmark")
+                            } else {
+                                Text(look.name)
+                            }
+                        }
+                    }
+                } label: {
+                    controlButton(title: camera.selectedLook.name, symbol: "camera.filters", isSelected: false)
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .padding(.horizontal, 18)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .stroke(.white.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private func controlButton(title: String, symbol: String, isSelected: Bool) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+            Text(title.uppercased())
+                .font(.system(size: 8, weight: .bold, design: .rounded))
+                .tracking(0.8)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .foregroundStyle(isSelected ? .white : .white.opacity(0.82))
+        .frame(width: 84, height: 56)
+        .background(isSelected ? .white.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 16))
     }
 
     @ViewBuilder

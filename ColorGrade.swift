@@ -97,6 +97,20 @@ enum ColorGrade {
         cgImage(look, from: data)
     }
 
+    static func jpegData(_ look: ColorLook, from data: Data) throws -> Data? {
+        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
+            return nil
+        }
+
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let graded = apply(look, to: image, context: context)
+        return try context.jpegRepresentation(
+            of: graded,
+            colorSpace: CGColorSpaceCreateDeviceRGB(),
+            options: [:]
+        )
+    }
+
     static func cgImage(_ look: ColorLook, from cgImage: CGImage) -> CGImage? {
         let context = CIContext()
         let image = CIImage(cgImage: cgImage)

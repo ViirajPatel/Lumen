@@ -18,6 +18,7 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
 - Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
+- Applies JPEG looks through Core Image's JPEG encoder to avoid materializing full-resolution bitmap copies; if grading fails, the original capture is still saved.
 
 ## What is intentionally not in this first pass
 

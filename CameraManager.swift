@@ -122,7 +122,11 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     }
 
     func capture() {
-        guard !isCapturing, isSessionRunning else { return }
+        guard !isCapturing else { return }
+        guard isSessionRunning else {
+            errorMessage = "The camera is still starting. Try capturing again in a moment."
+            return
+        }
         isCapturing = true
         currentCaptureIsRAW = false
         lastPhotoURL = nil
@@ -135,7 +139,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
            }) {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
-               settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
+            settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
             currentCaptureIsRAW = true
         } else {
             settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
@@ -183,8 +187,6 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     func setExposure(iso: Int, shutter: Double) {
         guard iso > 0, shutter > 0 else { return }
-        isoValue = iso
-        shutterValue = shutter
 
         sessionQueue.async {
             guard let device = self.device else { return }
@@ -194,8 +196,14 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     device.exposureMode = .locked
                     let duration = min(max(shutter, device.activeFormat.minExposureDuration),
                                       device.activeFormat.maxExposureDuration)
+                    let boundedISO = min(max(Float(iso), device.activeFormat.minISO),
+                                         device.activeFormat.maxISO)
                     device.exposureDuration = duration
-                    device.iso = NSNumber(value: iso)
+                    device.iso = boundedISO
+                    DispatchQueue.main.async {
+                        self.isoValue = Int(boundedISO)
+                        self.shutterValue = CMTimeGetSeconds(duration)
+                    }
                 }
                 device.unlockForConfiguration()
             } catch {
@@ -205,14 +213,15 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     }
 
     func setFocus(_ value: Float) {
-        focusValue = value
+        let boundedValue = min(max(value, 0), 1)
+        focusValue = boundedValue
         sessionQueue.async {
             guard let device = self.device,
                   device.isLockingFocusWithCustomLensPositionSupported else { return }
             do {
                 try device.lockForConfiguration()
                 if device.isFocusModeSupported(.locked) {
-                    device.setFocusModeLocked(lensPosition: value)
+                    device.setFocusModeLocked(lensPosition: boundedValue)
                 }
                 device.unlockForConfiguration()
             } catch {
@@ -351,6 +360,7 @@ extension CameraManager {
         let folder = documents.appendingPathComponent("Lumen", isDirectory: true)
         let outputData: Data
         let outputURL = folder.appendingPathComponent(filename)
+        var processingWarning: String?
 
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -358,21 +368,24 @@ extension CameraManager {
                 try data.write(to: outputURL, options: .atomic)
                 outputData = data
             } else {
-                guard let gradedCG = ColorGrade.apply(selectedLook, to: data),
-                      let jpeg = UIImage(cgImage: gradedCG).jpegData(compressionQuality: 1.0) else {
-                    DispatchQueue.main.async {
-                        self.isCapturing = false
-                        self.errorMessage = "Could not apply color processing."
+                try data.write(to: outputURL, options: .atomic)
+                do {
+                    guard let jpeg = try ColorGrade.jpegData(selectedLook, from: data) else {
+                        throw CameraError.cannotProcessPhoto
                     }
-                    return
+                    try jpeg.write(to: outputURL, options: .atomic)
+                    outputData = jpeg
+                } catch {
+                    outputData = data
+                    processingWarning = "Photo saved without the selected look: \(error.localizedDescription)"
                 }
-                try jpeg.write(to: outputURL, options: .atomic)
-                outputData = jpeg
             }
 
+            let warning = processingWarning
             DispatchQueue.main.async {
                 self.lastPhotoURL = outputURL
                 self.isCapturing = false
+                self.errorMessage = warning
                 self.saveToPhotos(data: outputData, filename: filename)
             }
         } catch {
@@ -395,6 +408,14 @@ extension CameraManager {
     }
 
     private func saveToPhotos(data: Data, filename: String) {
+        guard let usageDescription = Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") as? String,
+              !usageDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            reportPhotoSaveError(
+                "The photo is saved in Lumen, but Photos export needs NSPhotoLibraryAddUsageDescription in Info.plist."
+            )
+            return
+        }
+
         let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         switch status {
         case .authorized, .limited:
@@ -439,6 +460,7 @@ enum CameraError: LocalizedError {
     case cannotAddInput
     case cannotAddOutput
     case lensUnavailable
+    case cannotProcessPhoto
 
     var errorDescription: String? {
         switch self {
@@ -446,6 +468,7 @@ enum CameraError: LocalizedError {
         case .cannotAddInput: return "The camera input could not be added."
         case .cannotAddOutput: return "The photo output could not be added."
         case .lensUnavailable: return "The selected lens is no longer available."
+        case .cannotProcessPhoto: return "The selected color look could not be rendered."
         }
     }
 }
