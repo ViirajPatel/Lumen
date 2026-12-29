@@ -113,18 +113,23 @@ struct ContentView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    camera.isProRAW.toggle()
-                    camera.setProRAW(camera.isProRAW)
+                    camera.setProRAW(!camera.isProRAW)
                 } label: {
-                    Text(camera.isProRAW ? "RAW" : "JPEG")
+                    Text(camera.isProRAW && camera.isProRAWAvailable
+                         ? "RAW \(camera.rawMegapixels)"
+                         : "JPEG")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .tracking(0.6)
-                        .foregroundStyle(camera.isProRAW ? .black : .white)
+                        .foregroundStyle(camera.isProRAW && camera.isProRAWAvailable ? .black : .white)
                         .frame(height: 34)
                         .padding(.horizontal, 12)
-                        .background(camera.isProRAW ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                        .background(
+                            camera.isProRAW && camera.isProRAWAvailable ? Color.white : Color.white.opacity(0.14),
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.plain)
+                .disabled(!camera.isProRAWAvailable || camera.isCapturing)
 
                 Button {
                     camera.showGrid.toggle()
