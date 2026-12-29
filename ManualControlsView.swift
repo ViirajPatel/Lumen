@@ -1,42 +1,71 @@
 import SwiftUI
 
-private let shutterSpeeds: [Double] = [
+private let standardShutterSpeeds: [Double] = [
     1.0 / 8000, 1.0 / 4000, 1.0 / 2000, 1.0 / 1000, 1.0 / 500,
     1.0 / 250, 1.0 / 125, 1.0 / 60, 1.0 / 30, 1.0 / 15,
     1.0 / 8, 1.0 / 4, 1.0 / 2, 1.0
 ]
 
-private func shutterValue(for fraction: Double) -> Double {
+private func shutterValue(for fraction: Double, speeds: [Double]) -> Double {
     let clamped = min(max(fraction, 0), 1)
-    let index = Int(round(clamped * Double(shutterSpeeds.count - 1)))
-    return shutterSpeeds[index]
+    let index = Int(round(clamped * Double(speeds.count - 1)))
+    return speeds[index]
 }
 
-private func fraction(for value: Double) -> Double {
-    guard shutterSpeeds.contains(value) else {
-        let best = shutterSpeeds.indices.min {
-            abs(shutterSpeeds[$0] - value) < abs(shutterSpeeds[$1] - value)
+private func fraction(for value: Double, speeds: [Double]) -> Double {
+    guard speeds.count > 1 else { return 0 }
+    guard speeds.contains(value) else {
+        let best = speeds.indices.min {
+            abs(speeds[$0] - value) < abs(speeds[$1] - value)
         } ?? 0
-        return Double(best) / Double(shutterSpeeds.count - 1)
+        return Double(best) / Double(speeds.count - 1)
     }
-    return Double(shutterSpeeds.firstIndex(of: value) ?? 0) / Double(shutterSpeeds.count - 1)
+    return Double(speeds.firstIndex(of: value) ?? 0) / Double(speeds.count - 1)
 }
 
 private func formattedShutter(_ value: Double) -> String {
     guard value.isFinite, value > 0 else {
         return "—"
     }
-    let bounded = min(max(value, 1.0 / 8000.0), 1.0)
+    let bounded = min(max(value, 1.0 / 32000.0), 1.0)
     if bounded >= 1 {
         return String(format: "%.2fs", bounded)
     }
     return "1/\(Int((1.0 / bounded).rounded()))"
 }
 
+private enum ManualControlPage: String, CaseIterable, Identifiable {
+    case exposure
+    case focus
+    case color
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .exposure: return "Exposure"
+        case .focus: return "Focus"
+        case .color: return "Color"
+        }
+    }
+}
+
 struct ManualControlsView: View {
     @ObservedObject var camera: CameraManager
     let onClose: () -> Void
     @State private var activeShutterFraction: Double?
+    @State private var selectedPage: ManualControlPage = .exposure
+
+    private var shutterSpeeds: [Double] {
+        let supportedSpeeds = standardShutterSpeeds.filter {
+            $0 >= camera.fastestShutterDuration
+        }
+        guard let firstSpeed = supportedSpeeds.first,
+              firstSpeed > camera.fastestShutterDuration else {
+            return supportedSpeeds
+        }
+        return [camera.fastestShutterDuration] + supportedSpeeds
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -93,52 +122,26 @@ struct ManualControlsView: View {
             .opacity(camera.isManual ? 1 : 0.75)
 
             if camera.isManual {
-                VStack(spacing: 14) {
-                    sliderRow(
-                        title: "ISO",
-                        valueText: camera.isoValue == 0 ? "Auto" : "\(camera.isoValue)"
-                    ) {
-                        Slider(
-                            value: Binding(
-                                get: { Double(camera.isoValue == 0 ? 100 : camera.isoValue) },
-                                set: { newValue in
-                                    let shutter = camera.shutterValue == 0 ? 1.0 / 60.0 : camera.shutterValue
-                                    camera.setExposure(iso: Int(newValue), shutter: shutter)
-                                }
-                            ),
-                            in: 1...3200,
-                            step: 1
-                        )
+                VStack(spacing: 12) {
+                    HStack(spacing: 6) {
+                        ForEach(ManualControlPage.allCases) { page in
+                            Button {
+                                selectedPage = page
+                            } label: {
+                                Text(page.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(selectedPage == page ? .black : .white.opacity(0.75))
+                                    .frame(maxWidth: .infinity, minHeight: 32)
+                                    .background(
+                                        selectedPage == page ? Color.white : Color.white.opacity(0.08),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
-                    shutterRow
-
-                    sliderRow(
-                        title: "Focus",
-                        valueText: "\(Int(camera.focusValue * 100))"
-                    ) {
-                        Slider(
-                            value: Binding(
-                                get: { Double(camera.focusValue) },
-                                set: { camera.setFocus(Float($0)) }
-                            ),
-                            in: 0...1
-                        )
-                    }
-
-                    sliderRow(
-                        title: "White balance",
-                        valueText: "\(camera.whiteBalanceValue == 0 ? 5000 : camera.whiteBalanceValue)K"
-                    ) {
-                        Slider(
-                            value: Binding(
-                                get: { Double(camera.whiteBalanceValue == 0 ? 5000 : camera.whiteBalanceValue) },
-                                set: { camera.setWhiteBalance(temperature: Int($0)) }
-                            ),
-                            in: 2500...10000,
-                            step: 100
-                        )
-                    }
+                    selectedManualControls
                 }
 
                 HStack {
@@ -175,7 +178,7 @@ struct ManualControlsView: View {
                     get: { activeShutterFraction ?? shutterFraction },
                     set: { newValue in
                         activeShutterFraction = newValue
-                        let shutter = shutterValue(for: newValue)
+                        let shutter = shutterValue(for: newValue, speeds: shutterSpeeds)
                         let iso = camera.isoValue == 0 ? 100 : camera.isoValue
                         camera.setExposure(iso: iso, shutter: shutter)
                     }
@@ -194,7 +197,60 @@ struct ManualControlsView: View {
     }
 
     private var shutterFraction: Double {
-        camera.shutterValue == 0 ? fraction(for: 1.0 / 60.0) : fraction(for: camera.shutterValue)
+        camera.shutterValue == 0
+            ? fraction(for: 1.0 / 60.0, speeds: shutterSpeeds)
+            : fraction(for: camera.shutterValue, speeds: shutterSpeeds)
+    }
+
+    @ViewBuilder
+    private var selectedManualControls: some View {
+        switch selectedPage {
+        case .exposure:
+            sliderRow(
+                title: "ISO",
+                valueText: camera.isoValue == 0 ? "Auto" : "\(camera.isoValue)"
+            ) {
+                Slider(
+                    value: Binding(
+                        get: { Double(camera.isoValue == 0 ? 100 : camera.isoValue) },
+                        set: { newValue in
+                            let shutter = camera.shutterValue == 0 ? 1.0 / 60.0 : camera.shutterValue
+                            camera.setExposure(iso: Int(newValue), shutter: shutter)
+                        }
+                    ),
+                    in: 1...3200,
+                    step: 1
+                )
+            }
+            shutterRow
+        case .focus:
+            sliderRow(
+                title: "Focus",
+                valueText: "\(Int(camera.focusValue * 100))"
+            ) {
+                Slider(
+                    value: Binding(
+                        get: { Double(camera.focusValue) },
+                        set: { camera.setFocus(Float($0)) }
+                    ),
+                    in: 0...1
+                )
+            }
+        case .color:
+            sliderRow(
+                title: "White balance",
+                valueText: "\(camera.whiteBalanceValue == 0 ? 5000 : camera.whiteBalanceValue)K"
+            ) {
+                Slider(
+                    value: Binding(
+                        get: { Double(camera.whiteBalanceValue == 0 ? 5000 : camera.whiteBalanceValue) },
+                        set: { camera.setWhiteBalance(temperature: Int($0)) }
+                    ),
+                    in: 2500...10000,
+                    step: 100
+                )
+            }
+        }
     }
 
     private func sliderRow<Content: View>(

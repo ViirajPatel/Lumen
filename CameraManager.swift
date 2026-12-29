@@ -21,6 +21,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     @Published private(set) var isDepthBokehAvailable = false
     @Published private(set) var isProRAWAvailable = false
     @Published private(set) var rawMegapixels = 0
+    @Published private(set) var photoMegapixels = 0
+    @Published private(set) var fastestShutterDuration = 1.0 / 8000.0
     @Published var errorMessage: String?
 
     @Published private(set) var isProRAW = true
@@ -50,6 +52,10 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var hasStarted = false
     private let previewQueue = DispatchQueue(label: "com.lumen.camera.preview")
     private let depthQueue = DispatchQueue(label: "com.lumen.camera.depth")
+    private let photoProcessingQueue = DispatchQueue(
+        label: "com.lumen.camera.photo-processing",
+        qos: .userInitiated
+    )
     private let depthLock = NSLock()
     private let previewContext = CIContext(options: [.cacheIntermediates: false])
     private var latestDepthData: AVDepthData?
@@ -151,6 +157,10 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         try device.lockForConfiguration()
         device.activeFormat = format
         device.unlockForConfiguration()
+        let fastestShutter = minimumShutterDuration(for: device)
+        DispatchQueue.main.async {
+            self.fastestShutterDuration = fastestShutter
+        }
     }
 
     private func isLowerQualityCaptureFormat(
@@ -194,12 +204,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         let largestDimensions = supportedDimensions.max {
             pixelCount($0) < pixelCount($1)
         }
-        let jpegDimensions = supportedDimensions
-            .filter { pixelCount($0) <= 12_000_000 }
-            .max { pixelCount($0) < pixelCount($1) } ?? supportedDimensions.min {
-                pixelCount($0) < pixelCount($1)
-            }
-        guard let largestDimensions, let jpegDimensions else {
+        guard let largestDimensions else {
             photoOutput.isAppleProRAWEnabled = false
             markProRAWUnavailable()
             return
@@ -212,6 +217,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         let useProRAW = isProRAW && supportsProRAW
         let rawPixelCount = pixelCount(largestDimensions)
         DispatchQueue.main.async {
+            self.photoMegapixels = Int((Double(rawPixelCount) / 1_000_000).rounded())
             self.isProRAWAvailable = supportsProRAW
             self.rawMegapixels = supportsProRAW ? Int((Double(rawPixelCount) / 1_000_000).rounded()) : 0
             if !supportsProRAW {
@@ -219,7 +225,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             }
         }
         photoOutput.isAppleProRAWEnabled = false
-        photoOutput.maxPhotoDimensions = useProRAW ? largestDimensions : jpegDimensions
+        photoOutput.maxPhotoDimensions = largestDimensions
         photoOutput.isAppleProRAWEnabled = useProRAW
     }
 
@@ -227,8 +233,17 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         DispatchQueue.main.async {
             self.isProRAWAvailable = false
             self.rawMegapixels = 0
+            self.photoMegapixels = 0
             self.isProRAW = false
         }
+    }
+
+    private func minimumShutterDuration(for device: AVCaptureDevice) -> Double {
+        let duration = CMTimeGetSeconds(device.activeFormat.minExposureDuration)
+        guard duration.isFinite, duration > 0 else {
+            return 1.0 / 8000.0
+        }
+        return min(max(duration, 1.0 / 32000.0), 1.0)
     }
 
     private func pixelCount(_ dimensions: CMVideoDimensions) -> Int64 {
@@ -454,7 +469,6 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     func setExposure(iso: Int, shutter: Double) {
         guard iso > 0, shutter > 0 else { return }
-        let boundedShutter = min(max(shutter, 1.0 / 8000.0), 1.0)
 
         exposureRequestLock.lock()
         exposureRequestID += 1
@@ -470,6 +484,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 do {
                     try device.lockForConfiguration()
                     if device.isExposureModeSupported(.custom) {
+                        let minimumShutter = self.minimumShutterDuration(for: device)
+                        let boundedShutter = min(max(shutter, minimumShutter), 1.0)
                         let requestedDuration = CMTimeMakeWithSeconds(
                             boundedShutter,
                             preferredTimescale: 1_000_000_000
@@ -494,7 +510,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                             guard self.isCurrentExposureRequest(requestID) else { return }
                             let actualSeconds = CMTimeGetSeconds(actualDuration)
                             let displayedShutter = actualSeconds.isFinite
-                                && actualSeconds >= 1.0 / 8000.0
+                                && actualSeconds >= minimumShutter
                                 && actualSeconds <= 1.0
                                 ? actualSeconds
                                 : boundedShutter
@@ -652,6 +668,24 @@ extension CameraManager {
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishProcessingPhoto photo: AVCapturePhoto,
                      error: Error?) {
+        let captureIsRAW = currentCaptureIsRAW
+        let captureLook = currentCaptureLook
+        photoProcessingQueue.async { [weak self] in
+            self?.processCapturedPhoto(
+                photo,
+                error: error,
+                captureIsRAW: captureIsRAW,
+                captureLook: captureLook
+            )
+        }
+    }
+
+    private func processCapturedPhoto(
+        _ photo: AVCapturePhoto,
+        error: Error?,
+        captureIsRAW: Bool,
+        captureLook: ColorLook
+    ) {
         guard error == nil else {
             DispatchQueue.main.async {
                 self.isCapturing = false
@@ -669,7 +703,7 @@ extension CameraManager {
         }
         let isRaw = photo.isRawPhoto
 
-        if !isRaw && currentCaptureIsRAW {
+        if !isRaw && captureIsRAW {
             // Processed duplicate of a RAW/ProRAW capture; the DNG is the deliverable.
             return
         }
@@ -690,7 +724,7 @@ extension CameraManager {
             } else {
                 try data.write(to: outputURL, options: .atomic)
                 do {
-                    guard let jpeg = ColorGrade.jpegData(currentCaptureLook, from: data) else {
+                    guard let jpeg = ColorGrade.jpegData(captureLook, from: data) else {
                         throw CameraError.cannotProcessPhoto
                     }
                     try jpeg.write(to: outputURL, options: .atomic)
@@ -719,11 +753,10 @@ extension CameraManager {
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
+        guard let error else { return }
         DispatchQueue.main.async {
             self.isCapturing = false
-            if let error {
-                self.errorMessage = error.localizedDescription
-            }
+            self.errorMessage = error.localizedDescription
         }
     }
 

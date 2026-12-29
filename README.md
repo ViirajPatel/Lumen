@@ -13,14 +13,14 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
   - **Lumen** — neutral, clean
   - **Hasselblad-inspired** — warm highlights, slightly reduced saturation, gentle clarity/vignette
   - **Mono** — monochrome with contrast and vignette
-- ProRAW is selected by default when supported and uses the largest dimensions available for the selected lens (48MP when available); unsupported cameras fall back to JPEG. JPEG capture is limited to the largest supported resolution at or below 12MP to keep processing memory predictable.
+- ProRAW is selected by default when supported. JPEG and ProRAW use the largest dimensions available for the selected lens (48MP when that camera mode supports it); unsupported ProRAW modes fall back to full-resolution JPEG.
 - Live color-look and bokeh effects are preview-only; JPEG captures continue to receive the selected color look during export, while ProRAW remains ungraded.
-- Manual ISO, shutter, focus, and white balance controls.
+- Grouped manual Exposure, Focus, and Color controls for faster access; shutter steps extend to the selected camera format's fastest supported exposure.
 - Rear ultra-wide, wide, and telephoto lens selection uses the distinct physical cameras when available; the preview fits the full camera frame instead of cropping its sides.
 - Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
-- Applies JPEG looks through Core Image's JPEG encoder to avoid materializing full-resolution bitmap copies; if grading fails, the original capture is still saved.
+- Applies full-resolution JPEG looks through a reused Core Image context and JPEG encoder to avoid materializing full-resolution bitmap copies; if grading fails, the original capture is still saved.
 - The manual controls panel has an explicit close button in its header.
 
 ## What is intentionally not in this first pass
@@ -53,8 +53,8 @@ You need a Mac with Xcode to build/run an iOS app. This scaffold was written on 
 
 ## Important camera facts
 
-- iPhone 17 Pro has 48MP main, ultra-wide, and telephoto cameras.
-- 48MP ProRAW is realistically limited to the main camera at 1x. Ultra-wide, telephoto, Night mode, flash, and macro captures are generally 12MP ProRAW.
+- The iPhone 17 Pro camera system supports 48MP capture modes; the selected lens and active camera mode determine the actual maximum still dimensions.
+- ProRAW dimensions can be more restricted than JPEG dimensions on some lenses and camera modes; Lumen uses the largest dimensions AVFoundation reports for the active configuration.
 - Apple ProRAW is raw capture with Apple's processing/fusion, not a completely unprocessed sensor dump.
 - Bayer RAW via AVFoundation exists, but on 48MP quad-pixel sensors it is typically binned; full sensor resolution is available as ProRAW.
 - Third-party apps can use manual controls and ProRAW through AVFoundation, but cannot access every proprietary Apple camera pipeline.

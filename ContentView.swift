@@ -117,7 +117,7 @@ struct ContentView: View {
                 } label: {
                     Text(camera.isProRAW && camera.isProRAWAvailable
                          ? "RAW \(camera.rawMegapixels)"
-                         : "JPEG")
+                         : "JPEG \(camera.photoMegapixels)")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .tracking(0.6)
                         .foregroundStyle(camera.isProRAW && camera.isProRAWAvailable ? .black : .white)
