@@ -71,8 +71,8 @@ struct ContentView: View {
         } message: {
             Text(camera.errorMessage ?? "")
         }
-        .onChange(of: camera.isCapturing) { _, isCapturing in
-            if !isCapturing, camera.lastPhotoURL != nil {
+        .onChange(of: camera.lastPhotoURL) { _, photoURL in
+            if photoURL != nil {
                 withAnimation { toast = "Saved" }
             }
         }
@@ -161,6 +161,27 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white)
+            }
+
+            if camera.availableLenses.count > 1 {
+                HStack(spacing: 12) {
+                    ForEach(camera.availableLenses) { lens in
+                        Button {
+                            camera.switchLens(to: lens.id)
+                        } label: {
+                            Text(lens.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(camera.selectedLensID == lens.id ? .black : .white)
+                                .frame(minWidth: 42, minHeight: 34)
+                                .background(
+                                    camera.selectedLensID == lens.id ? Color.white : Color.black.opacity(0.45),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(camera.isCapturing)
+                    }
+                }
             }
 
             Button {

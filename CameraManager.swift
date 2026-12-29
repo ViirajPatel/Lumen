@@ -2,11 +2,18 @@ import AVFoundation
 import Photos
 import UIKit
 
+struct CameraLens: Identifiable, Equatable {
+    let id: String
+    let title: String
+}
+
 final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     @Published private(set) var isSessionRunning = false
     @Published private(set) var hasCameraAccess = false
     @Published private(set) var isCapturing = false
     @Published private(set) var lastPhotoURL: URL?
+    @Published private(set) var availableLenses: [CameraLens] = []
+    @Published private(set) var selectedLensID: String?
     @Published var errorMessage: String?
 
     @Published var isProRAW = false
@@ -24,6 +31,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     private var device: AVCaptureDevice?
     private var deviceInput: AVCaptureDeviceInput?
+    private var lensDevices: [String: AVCaptureDevice] = [:]
     private var isConfigured = false
     private var currentCaptureIsRAW = false
     private var hasStarted = false
@@ -85,6 +93,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 session.addOutput(photoOutput)
             }
             configurePhotoOutput()
+            updateAvailableLenses(position: .back, selectedDevice: device)
             isConfigured = true
         } catch {
             DispatchQueue.main.async {
@@ -94,24 +103,15 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     }
 
     private func configurePhotoOutput() {
-        let supports48 = device?.activeFormat.supportedMaxPhotoDimensions.contains(where: {
-            $0.width == 8064 && $0.height == 6048
-        }) ?? false
-
-        if isProRAW && photoOutput.isAppleProRAWSupported && supports48 {
-            photoOutput.isAppleProRAWEnabled = true
-            photoOutput.maxPhotoDimensions = CGImagePropertyDimensions(width: 8064, height: 6048)
-        } else {
+        guard let device,
+              let maxDimensions = device.activeFormat.supportedMaxPhotoDimensions.max(by: {
+                  ($0.width * $0.height) < ($1.width * $1.height)
+              }) else {
             photoOutput.isAppleProRAWEnabled = false
-            if let device {
-                let max = device.activeFormat.supportedMaxPhotoDimensions.max(by: {
-                    ($0.width * $0.height) < ($1.width * $1.height)
-                })
-                if let max {
-                    photoOutput.maxPhotoDimensions = max
-                }
-            }
+            return
         }
+        photoOutput.isAppleProRAWEnabled = isProRAW && photoOutput.isAppleProRAWSupported
+        photoOutput.maxPhotoDimensions = maxDimensions
     }
 
     func setProRAW(_ enabled: Bool) {
@@ -125,6 +125,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         guard !isCapturing, isSessionRunning else { return }
         isCapturing = true
         currentCaptureIsRAW = false
+        lastPhotoURL = nil
         errorMessage = nil
 
         let settings: AVCapturePhotoSettings
@@ -134,7 +135,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
            }) {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
-            settings.maxPhotoDimensions = CGImagePropertyDimensions(width: 8064, height: 6048)
+               settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
             currentCaptureIsRAW = true
         } else {
             settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
@@ -240,34 +241,80 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
     }
 
-    func switchLens(position: AVCaptureDevice.Position) {
+    func switchLens(to lensID: String) {
         sessionQueue.async {
             do {
-                let devices = AVCaptureDevice.DiscoverySession(
-                    deviceTypes: [.builtInWideAngleCamera],
-                    mediaType: .video,
-                    position: position
-                ).devices
-                guard let newDevice = devices.first,
-                      newDevice.deviceID != self.device?.deviceID else { return }
-
-                guard let newInput = try? AVCaptureDeviceInput(device: newDevice),
-                      self.session.canAddInput(newInput) else { return }
-
+                guard let newDevice = self.lensDevices[lensID] else {
+                    throw CameraError.lensUnavailable
+                }
+                guard newDevice.uniqueID != self.device?.uniqueID else { return }
+                let newInput = try AVCaptureDeviceInput(device: newDevice)
+                let oldInput = self.deviceInput
                 self.session.beginConfiguration()
-                if let oldInput = self.deviceInput {
+                if let oldInput {
                     self.session.removeInput(oldInput)
+                }
+                guard self.session.canAddInput(newInput) else {
+                    if let oldInput, self.session.canAddInput(oldInput) {
+                        self.session.addInput(oldInput)
+                    }
+                    self.session.commitConfiguration()
+                    throw CameraError.cannotAddInput
                 }
                 self.session.addInput(newInput)
                 self.device = newDevice
                 self.deviceInput = newInput
                 self.configurePhotoOutput()
                 self.session.commitConfiguration()
+                DispatchQueue.main.async {
+                    self.selectedLensID = lensID
+                }
             } catch {
                 DispatchQueue.main.async {
-                    self.errorMessage = "Could not switch cameras."
+                    self.errorMessage = "Could not switch lenses: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    private func updateAvailableLenses(
+        position: AVCaptureDevice.Position,
+        selectedDevice: AVCaptureDevice
+    ) {
+        let devices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera],
+            mediaType: .video,
+            position: position
+        ).devices
+
+        let sortedDevices = devices.sorted {
+            lensOrder(for: $0.deviceType) < lensOrder(for: $1.deviceType)
+        }
+        lensDevices = Dictionary(uniqueKeysWithValues: sortedDevices.map { ($0.uniqueID, $0) })
+        let lenses = sortedDevices.map {
+            CameraLens(id: $0.uniqueID, title: lensTitle(for: $0.deviceType))
+        }
+        DispatchQueue.main.async {
+            self.availableLenses = lenses
+            self.selectedLensID = selectedDevice.uniqueID
+        }
+    }
+
+    private func lensOrder(for deviceType: AVCaptureDevice.DeviceType) -> Int {
+        switch deviceType {
+        case .builtInUltraWideCamera: return 0
+        case .builtInWideAngleCamera: return 1
+        case .builtInTelephotoCamera: return 2
+        default: return 3
+        }
+    }
+
+    private func lensTitle(for deviceType: AVCaptureDevice.DeviceType) -> String {
+        switch deviceType {
+        case .builtInUltraWideCamera: return "0.5×"
+        case .builtInWideAngleCamera: return "1×"
+        case .builtInTelephotoCamera: return "Tele"
+        default: return "Lens"
         }
     }
 }
@@ -284,7 +331,13 @@ extension CameraManager {
             return
         }
 
-        guard let data = photo.fileDataRepresentation() else { return }
+        guard let data = photo.fileDataRepresentation() else {
+            DispatchQueue.main.async {
+                self.isCapturing = false
+                self.errorMessage = "Could not read the captured photo."
+            }
+            return
+        }
         let isRaw = photo.isRawPhoto
 
         if !isRaw && currentCaptureIsRAW {
@@ -293,20 +346,17 @@ extension CameraManager {
         }
 
         let ext = isRaw ? "dng" : "jpg"
-        let filename = "Lumen-\(Int(Date().timeIntervalSince1970)).\(ext)"
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userPersistentMask).first
-            ?? FileManager.default.temporaryDirectory
+        let filename = "Lumen-\(UUID().uuidString).\(ext)"
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let folder = documents.appendingPathComponent("Lumen", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let sourceURL = folder.appendingPathComponent(filename)
         let outputData: Data
-        let outputURL: URL
+        let outputURL = folder.appendingPathComponent(filename)
 
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if isRaw {
-                try data.write(to: sourceURL)
+                try data.write(to: outputURL, options: .atomic)
                 outputData = data
-                outputURL = sourceURL
             } else {
                 guard let gradedCG = ColorGrade.apply(selectedLook, to: data),
                       let jpeg = UIImage(cgImage: gradedCG).jpegData(compressionQuality: 1.0) else {
@@ -316,15 +366,14 @@ extension CameraManager {
                     }
                     return
                 }
-                try jpeg.write(to: sourceURL)
+                try jpeg.write(to: outputURL, options: .atomic)
                 outputData = jpeg
-                outputURL = sourceURL
             }
 
             DispatchQueue.main.async {
                 self.lastPhotoURL = outputURL
                 self.isCapturing = false
-                self.saveToPhotos(data: outputData)
+                self.saveToPhotos(data: outputData, filename: filename)
             }
         } catch {
             DispatchQueue.main.async {
@@ -345,21 +394,42 @@ extension CameraManager {
         }
     }
 
-    private func saveToPhotos(data: Data) {
+    private func saveToPhotos(data: Data, filename: String) {
         let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         switch status {
         case .authorized, .limited:
-            PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: .photo, data: data, options: nil)
-            }
+            createPhotoAsset(data: data, filename: filename)
         case .notDetermined:
-            PHPhotoLibrary.requestAuthorization { [weak self] status in
-                guard status == .authorized || status == .limited else { return }
-                self?.saveToPhotos(data: data)
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+                guard let self else { return }
+                guard status == .authorized || status == .limited else {
+                    self.reportPhotoSaveError("Photo library access was denied. The photo is saved in Lumen's Documents folder.")
+                    return
+                }
+                self.createPhotoAsset(data: data, filename: filename)
             }
         default:
-            break
+            reportPhotoSaveError("Photo library access is disabled. The photo is saved in Lumen's Documents folder.")
+        }
+    }
+
+    private func createPhotoAsset(data: Data, filename: String) {
+        PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = filename
+            request.addResource(with: .photo, data: data, options: options)
+        } completionHandler: { [weak self] success, error in
+            guard !success else { return }
+            self?.reportPhotoSaveError(
+                "Could not save photo to your library: \(error?.localizedDescription ?? "Unknown error")"
+            )
+        }
+    }
+
+    private func reportPhotoSaveError(_ message: String) {
+        DispatchQueue.main.async {
+            self.errorMessage = message
         }
     }
 }
@@ -368,12 +438,14 @@ enum CameraError: LocalizedError {
     case deviceUnavailable
     case cannotAddInput
     case cannotAddOutput
+    case lensUnavailable
 
     var errorDescription: String? {
         switch self {
         case .deviceUnavailable: return "No rear camera is available."
         case .cannotAddInput: return "The camera input could not be added."
         case .cannotAddOutput: return "The photo output could not be added."
+        case .lensUnavailable: return "The selected lens is no longer available."
         }
     }
 }
