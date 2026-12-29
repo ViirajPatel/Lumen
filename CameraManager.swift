@@ -230,8 +230,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             guard let device = self.device else { return }
             do {
                 try device.lockForConfiguration()
-                if device.isExposureModeSupported(.locked) {
-                    device.exposureMode = .locked
+                if device.isExposureModeSupported(.custom) {
                     let requestedDuration = CMTimeMakeWithSeconds(
                         shutter,
                         preferredTimescale: 1_000_000_000
@@ -248,11 +247,11 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     }
                     let boundedISO = min(max(Float(iso), device.activeFormat.minISO),
                                          device.activeFormat.maxISO)
-                    device.exposureDuration = duration
-                    device.iso = boundedISO
-                    DispatchQueue.main.async {
-                        self.isoValue = Int(boundedISO)
-                        self.shutterValue = CMTimeGetSeconds(duration)
+                    device.setExposureModeCustom(duration: duration, iso: boundedISO) { actualDuration in
+                        DispatchQueue.main.async {
+                            self.isoValue = Int(boundedISO)
+                            self.shutterValue = CMTimeGetSeconds(actualDuration)
+                        }
                     }
                 }
                 device.unlockForConfiguration()
