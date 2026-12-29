@@ -42,38 +42,46 @@ enum ColorGrade {
         var current = image
         let p = look.params
 
-        let controls = CIFilter.colorControls()
-        controls.image = current
-        controls.contrast = p.contrast
-        controls.brightness = p.brightness
-        controls.saturation = p.saturation
-        if let output = controls.outputImage { current = output }
+        if let controls = CIFilter(name: "CIColorControls") {
+            controls.setValue(current, forKey: kCIInputImageKey)
+            controls.setValue(NSNumber(value: p.contrast), forKey: kCIInputContrastKey)
+            controls.setValue(NSNumber(value: p.brightness), forKey: kCIInputBrightnessKey)
+            controls.setValue(NSNumber(value: p.saturation), forKey: kCIInputSaturationKey)
+            if let output = controls.outputImage { current = output }
+        }
 
         if abs(p.warmth) > 0.0001 {
-            let matrix = CIFilter.colorMatrix()
-            matrix.image = current
-            let w = p.warmth
-            matrix.rVector = CIVector(x: 1 + w, y: 1, z: 1 - w, w: 0)
-            matrix.gVector = CIVector(x: 0, y: 1, z: 0, w: 0)
-            matrix.bVector = CIVector(x: 0, y: 0, z: 1 + w, w: 0)
-            matrix.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-            if let output = matrix.outputImage { current = output }
+            if let matrix = CIFilter(name: "CIColorMatrix") {
+                let warmth = CGFloat(p.warmth)
+                matrix.setValue(current, forKey: kCIInputImageKey)
+                matrix.setValue(CIVector(x: 1 + warmth, y: 1, z: 1 - warmth, w: 0),
+                                forKey: "inputRVector")
+                matrix.setValue(CIVector(x: 0, y: 1, z: 0, w: 0),
+                                forKey: "inputGVector")
+                matrix.setValue(CIVector(x: 0, y: 0, z: 1 + warmth, w: 0),
+                                forKey: "inputBVector")
+                matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 1),
+                                forKey: "inputAVector")
+                if let output = matrix.outputImage { current = output }
+            }
         }
 
         if p.clarity > 0 {
-            let sharpen = CIFilter.unsharpMask()
-            sharpen.image = current
-            sharpen.radius = 2.0
-            sharpen.intensity = p.clarity
-            if let output = sharpen.outputImage { current = output }
+            if let sharpen = CIFilter(name: "CIUnsharpMask") {
+                sharpen.setValue(current, forKey: kCIInputImageKey)
+                sharpen.setValue(2.0, forKey: kCIInputRadiusKey)
+                sharpen.setValue(NSNumber(value: p.clarity), forKey: kCIInputIntensityKey)
+                if let output = sharpen.outputImage { current = output }
+            }
         }
 
         if p.vignette > 0 {
-            let vignette = CIFilter.vignette()
-            vignette.image = current
-            vignette.intensity = p.vignette
-            vignette.radius = 0.0
-            if let output = vignette.outputImage { current = output }
+            if let vignette = CIFilter(name: "CIVignette") {
+                vignette.setValue(current, forKey: kCIInputImageKey)
+                vignette.setValue(NSNumber(value: p.vignette), forKey: kCIInputIntensityKey)
+                vignette.setValue(0.0, forKey: kCIInputRadiusKey)
+                if let output = vignette.outputImage { current = output }
+            }
         }
 
         return current
@@ -89,31 +97,31 @@ enum ColorGrade {
     }
 
     static func cgImage(_ look: ColorLook, from data: Data) -> CGImage? {
-        guard let image = UIImage(data: data), let cgImage = image.cgImage else { return nil }
-        return cgImage(look, from: cgImage)
+        guard let image = UIImage(data: data), let sourceCGImage = image.cgImage else { return nil }
+        return Self.cgImage(look, from: sourceCGImage)
     }
 
     static func apply(_ look: ColorLook, to data: Data) -> CGImage? {
         cgImage(look, from: data)
     }
 
-    static func jpegData(_ look: ColorLook, from data: Data) throws -> Data? {
+    static func jpegData(_ look: ColorLook, from data: Data) -> Data? {
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             return nil
         }
 
         let context = CIContext(options: [.cacheIntermediates: false])
         let graded = apply(look, to: image, context: context)
-        return try context.jpegRepresentation(
+        return context.jpegRepresentation(
             of: graded,
             colorSpace: CGColorSpaceCreateDeviceRGB(),
             options: [:]
         )
     }
 
-    static func cgImage(_ look: ColorLook, from cgImage: CGImage) -> CGImage? {
+    static func cgImage(_ look: ColorLook, from sourceCGImage: CGImage) -> CGImage? {
         let context = CIContext()
-        let image = CIImage(cgImage: cgImage)
-        return cgImage(look, from: image, context: context)
+        let image = CIImage(cgImage: sourceCGImage)
+        return Self.cgImage(look, from: image, context: context)
     }
 }
