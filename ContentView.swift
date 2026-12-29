@@ -112,24 +112,45 @@ struct ContentView: View {
             Spacer()
 
             HStack(spacing: 8) {
-                Button {
-                    camera.setProRAW(!camera.isProRAW)
+                Menu {
+                    Button {
+                        camera.setProRAW(false)
+                    } label: {
+                        if !camera.isProRAW || !camera.isProRAWAvailable {
+                            Label("JPEG \(camera.photoMegapixels) MP", systemImage: "checkmark")
+                        } else {
+                            Text("JPEG \(camera.photoMegapixels) MP")
+                        }
+                    }
+
+                    Button {
+                        camera.setProRAW(true)
+                    } label: {
+                        if camera.isProRAW && camera.isProRAWAvailable {
+                            Label("ProRAW \(camera.rawMegapixels) MP", systemImage: "checkmark")
+                        } else {
+                            Text(camera.isProRAWAvailable
+                                 ? "ProRAW \(camera.rawMegapixels) MP"
+                                 : "ProRAW unavailable")
+                        }
+                    }
+                    .disabled(!camera.isProRAWAvailable)
                 } label: {
-                    Text(camera.isProRAW && camera.isProRAWAvailable
-                         ? "RAW \(camera.rawMegapixels)"
-                         : "JPEG \(camera.photoMegapixels)")
+                    HStack(spacing: 5) {
+                        Text(camera.isProRAW && camera.isProRAWAvailable
+                             ? "RAW \(camera.rawMegapixels)"
+                             : "JPEG \(camera.photoMegapixels)")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .tracking(0.6)
-                        .foregroundStyle(camera.isProRAW && camera.isProRAWAvailable ? .black : .white)
-                        .frame(height: 34)
-                        .padding(.horizontal, 12)
-                        .background(
-                            camera.isProRAW && camera.isProRAWAvailable ? Color.white : Color.white.opacity(0.14),
-                            in: Capsule()
-                        )
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(height: 34)
+                    .padding(.horizontal, 12)
+                    .background(Color.white.opacity(0.14), in: Capsule())
                 }
-                .buttonStyle(.plain)
-                .disabled(!camera.isProRAWAvailable || camera.isCapturing)
+                .disabled(camera.isCapturing)
 
                 Button {
                     camera.showGrid.toggle()
@@ -156,7 +177,7 @@ struct ContentView: View {
     private var bottomControls: some View {
         VStack(spacing: 22) {
             HStack(spacing: 12) {
-                Label("Bokeh", systemImage: "camera.macro")
+                Label("Depth Bokeh", systemImage: "camera.aperture")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
 
@@ -182,7 +203,7 @@ struct ContentView: View {
                         .accessibilityLabel("Bokeh strength")
                     }
                 } else {
-                    Text("Depth unavailable")
+                    Text(camera.depthStatus)
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.55))
                 }

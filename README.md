@@ -7,16 +7,16 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
 ## What is implemented
 
 - Full-screen live camera preview with the selected color look rendered on preview frames.
-- Depth-aware live bokeh synchronizes depth and video frames, then uses Core Image's `CIDepthBlurEffect` with an aspect-preserved disparity map at preview cadence to keep subject/background boundaries aligned efficiently.
+- Depth-aware live bokeh selects a depth-capable active format (and falls back to a logical rear multi-camera at an explicit 1× zoom when the physical wide camera has no depth format), synchronizes depth and video frames, and applies Core Image's `CIDepthBlurEffect` with an aspect-preserved disparity map.
 - Photo-only capture with `AVCapturePhotoOutput`.
 - JPEG output with one of three Core Image looks:
   - **Lumen** — neutral, clean
   - **Hasselblad-inspired** — warm highlights, slightly reduced saturation, gentle clarity/vignette
   - **Mono** — monochrome with contrast and vignette
-- ProRAW is selected by default when supported. JPEG and ProRAW use the largest dimensions available for the selected lens (48MP when that camera mode supports it); unsupported ProRAW modes fall back to full-resolution JPEG.
+- The capture-mode menu explicitly selects JPEG or ProRAW. Both use the largest still dimensions AVFoundation reports for the selected lens/format (48MP when supported); JPEG remains selectable when ProRAW is unavailable.
 - Live color-look and bokeh effects are preview-only; JPEG captures continue to receive the selected color look during export, while ProRAW remains ungraded.
 - Grouped manual Exposure, Focus, and Color controls for faster access; shutter steps extend to the selected camera format's fastest supported exposure.
-- Rear ultra-wide, wide, and telephoto lens selection uses the distinct physical cameras when available; the preview fits the full camera frame instead of cropping its sides.
+- Rear ultra-wide, wide, and telephoto lens selection uses distinct physical cameras; when a logical multi-camera is used for depth, its wide selection is explicitly set to 1×. The preview fits the full camera frame instead of cropping its sides.
 - Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
