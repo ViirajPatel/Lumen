@@ -187,10 +187,10 @@ struct ManualControlsView: View {
         camera.shutterValue == 0 ? fraction(for: 1.0 / 60.0) : fraction(for: camera.shutterValue)
     }
 
-    private func sliderRow(
+    private func sliderRow<Content: View>(
         title: String,
         valueText: String,
-        @ViewBuilder content: () -> Slider
+        @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
