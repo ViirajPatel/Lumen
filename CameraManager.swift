@@ -408,7 +408,7 @@ extension CameraManager {
             } else {
                 try data.write(to: outputURL, options: .atomic)
                 do {
-                    guard let jpeg = try ColorGrade.jpegData(currentCaptureLook, from: data) else {
+                    guard let jpeg = ColorGrade.jpegData(currentCaptureLook, from: data) else {
                         throw CameraError.cannotProcessPhoto
                     }
                     try jpeg.write(to: outputURL, options: .atomic)
