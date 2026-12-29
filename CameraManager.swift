@@ -454,6 +454,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     func setExposure(iso: Int, shutter: Double) {
         guard iso > 0, shutter > 0 else { return }
+        let boundedShutter = min(max(shutter, 1.0 / 8000.0), 1.0)
 
         exposureRequestLock.lock()
         exposureRequestID += 1
@@ -470,11 +471,15 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     try device.lockForConfiguration()
                     if device.isExposureModeSupported(.custom) {
                         let requestedDuration = CMTimeMakeWithSeconds(
-                            shutter,
+                            boundedShutter,
                             preferredTimescale: 1_000_000_000
                         )
                         let minDuration = device.activeFormat.minExposureDuration
-                        let maxDuration = device.activeFormat.maxExposureDuration
+                        let formatMaxDuration = device.activeFormat.maxExposureDuration
+                        let oneSecond = CMTimeMakeWithSeconds(1, preferredTimescale: 1_000_000_000)
+                        let maxDuration = CMTimeCompare(formatMaxDuration, oneSecond) > 0
+                            ? oneSecond
+                            : formatMaxDuration
                         let duration: CMTime
                         if CMTimeCompare(requestedDuration, minDuration) < 0 {
                             duration = minDuration
@@ -487,10 +492,16 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                                              device.activeFormat.maxISO)
                         device.setExposureModeCustom(duration: duration, iso: boundedISO) { actualDuration in
                             guard self.isCurrentExposureRequest(requestID) else { return }
+                            let actualSeconds = CMTimeGetSeconds(actualDuration)
+                            let displayedShutter = actualSeconds.isFinite
+                                && actualSeconds >= 1.0 / 8000.0
+                                && actualSeconds <= 1.0
+                                ? actualSeconds
+                                : boundedShutter
                             DispatchQueue.main.async {
                                 guard self.isCurrentExposureRequest(requestID) else { return }
                                 self.isoValue = Int(boundedISO)
-                                self.shutterValue = CMTimeGetSeconds(actualDuration)
+                                self.shutterValue = displayedShutter
                             }
                         }
                     }
