@@ -77,7 +77,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         defer { session.commitConfiguration() }
 
         do {
-            guard let device = try AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
                 throw CameraError.deviceUnavailable
             }
             let input = try AVCaptureDeviceInput(device: device)
@@ -206,8 +206,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                         device.whiteBalanceMode = .locked
                     }
                 } else {
-                    if device.isExposureModeSupported(.auto) {
-                        device.exposureMode = .auto
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
                     }
                     if device.isFocusModeSupported(.continuousAutoFocus) {
                         device.focusMode = .continuousAutoFocus
@@ -232,8 +232,17 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 try device.lockForConfiguration()
                 if device.isExposureModeSupported(.locked) {
                     device.exposureMode = .locked
-                    let duration = min(max(shutter, device.activeFormat.minExposureDuration),
-                                      device.activeFormat.maxExposureDuration)
+                    let requestedDuration = CMTimeMakeWithSeconds(shutter, 1_000_000_000)
+                    let minDuration = device.activeFormat.minExposureDuration
+                    let maxDuration = device.activeFormat.maxExposureDuration
+                    let duration: CMTime
+                    if CMTimeCompare(requestedDuration, minDuration) < 0 {
+                        duration = minDuration
+                    } else if CMTimeCompare(requestedDuration, maxDuration) > 0 {
+                        duration = maxDuration
+                    } else {
+                        duration = requestedDuration
+                    }
                     let boundedISO = min(max(Float(iso), device.activeFormat.minISO),
                                          device.activeFormat.maxISO)
                     device.exposureDuration = duration
