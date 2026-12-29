@@ -38,6 +38,8 @@ enum ColorLook: String, CaseIterable, Identifiable {
 }
 
 enum ColorGrade {
+    private static let exportContext = CIContext(options: [.cacheIntermediates: false])
+
     static func apply(_ look: ColorLook, to image: CIImage, context: CIContext) -> CIImage {
         var current = image
         let p = look.params
@@ -110,9 +112,8 @@ enum ColorGrade {
             return nil
         }
 
-        let context = CIContext(options: [.cacheIntermediates: false])
-        let graded = apply(look, to: image, context: context)
-        return context.jpegRepresentation(
+        let graded = apply(look, to: image, context: exportContext)
+        return exportContext.jpegRepresentation(
             of: graded,
             colorSpace: CGColorSpaceCreateDeviceRGB(),
             options: [:]
