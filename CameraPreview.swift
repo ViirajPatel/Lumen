@@ -15,7 +15,7 @@ struct CameraPreview: View {
                 if let image = model.image {
                     Image(uiImage: image)
                         .resizable()
-                        .scaledToFill()
+                        .scaledToFit()
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
                 }

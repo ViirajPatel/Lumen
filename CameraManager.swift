@@ -44,7 +44,6 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var device: AVCaptureDevice?
     private var deviceInput: AVCaptureDeviceInput?
     private var lensDevices: [String: AVCaptureDevice] = [:]
-    private var logicalWideDevice: AVCaptureDevice?
     private var isConfigured = false
     private var currentCaptureIsRAW = false
     private var currentCaptureLook: ColorLook = .hasselblad
@@ -101,15 +100,17 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             guard let wideAngleDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
                 throw CameraError.deviceUnavailable
             }
-            let device = depthCapableMultiCamera() ?? wideAngleDevice
-            let input = try AVCaptureDeviceInput(device: device)
+            try configureCaptureFormat(for: wideAngleDevice)
+            let input = try AVCaptureDeviceInput(device: wideAngleDevice)
             guard session.canAddInput(input) else {
                 throw CameraError.cannotAddInput
             }
             session.addInput(input)
-            self.device = device
+            self.device = wideAngleDevice
             self.deviceInput = input
-            logicalWideDevice = device.uniqueID == wideAngleDevice.uniqueID ? nil : device
+            if session.canSetSessionPreset(.inputPriority) {
+                session.sessionPreset = .inputPriority
+            }
 
             guard session.canAddOutput(photoOutput) else {
                 throw CameraError.cannotAddOutput
@@ -126,7 +127,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             }
             session.addOutput(videoOutput)
             videoOutput.setSampleBufferDelegate(self, queue: previewQueue)
-            configureDepthOutput(for: device)
+            configureDepthOutput(for: wideAngleDevice)
             configurePhotoOutput()
             updateAvailableLenses(position: .back, selectedDevice: wideAngleDevice)
             isConfigured = true
@@ -137,33 +138,38 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
     }
 
-    private func depthCapableMultiCamera() -> AVCaptureDevice? {
-        let types: [AVCaptureDevice.DeviceType] = [
-            .builtInTripleCamera,
-            .builtInDualCamera,
-            .builtInDualWideCamera
-        ]
-        let devices = AVCaptureDevice.DiscoverySession(
-            deviceTypes: types,
-            mediaType: .video,
-            position: .back
-        ).devices
-
-        return devices.first { candidate in
-            candidate.formats.contains { format in
-                !format.supportedDepthDataFormats.isEmpty
-            }
+    private func configureCaptureFormat(for device: AVCaptureDevice) throws {
+        guard let format = device.formats
+            .filter({ !$0.supportedMaxPhotoDimensions.isEmpty })
+            .max(by: { isLowerQualityCaptureFormat($0, than: $1) }) else {
+            return
         }
+
+        try device.lockForConfiguration()
+        device.activeFormat = format
+        device.unlockForConfiguration()
     }
 
-    private func largestDepthCapableFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
-        device.formats
-            .filter { !$0.supportedDepthDataFormats.isEmpty }
-            .max {
-                let left = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-                let right = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
-                return Int64(left.width) * Int64(left.height) < Int64(right.width) * Int64(right.height)
-            }
+    private func isLowerQualityCaptureFormat(
+        _ lhs: AVCaptureDevice.Format,
+        than rhs: AVCaptureDevice.Format
+    ) -> Bool {
+        let lhsPhotoPixels = lhs.supportedMaxPhotoDimensions.map(pixelCount).max() ?? 0
+        let rhsPhotoPixels = rhs.supportedMaxPhotoDimensions.map(pixelCount).max() ?? 0
+        if lhsPhotoPixels != rhsPhotoPixels {
+            return lhsPhotoPixels < rhsPhotoPixels
+        }
+
+        let lhsSupportsDepth = !lhs.supportedDepthDataFormats.isEmpty
+        let rhsSupportsDepth = !rhs.supportedDepthDataFormats.isEmpty
+        if lhsSupportsDepth != rhsSupportsDepth {
+            return !lhsSupportsDepth
+        }
+
+        let lhsVideoDimensions = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+        let rhsVideoDimensions = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+        return Int64(lhsVideoDimensions.width) * Int64(lhsVideoDimensions.height)
+            < Int64(rhsVideoDimensions.width) * Int64(rhsVideoDimensions.height)
     }
 
     private func configurePhotoOutput() {
@@ -192,6 +198,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             }
         guard let largestDimensions, let jpegDimensions else {
             photoOutput.isAppleProRAWEnabled = false
+            markProRAWUnavailable()
             return
         }
 
@@ -257,18 +264,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     }
 
     private func configureDepthOutput(for device: AVCaptureDevice) {
-        let depthCapableVideoFormat: AVCaptureDevice.Format
-        if device.activeFormat.supportedDepthDataFormats.isEmpty {
-            guard let format = largestDepthCapableFormat(for: device) else {
-                disableDepthBokeh()
-                return
-            }
-            depthCapableVideoFormat = format
-        } else {
-            depthCapableVideoFormat = device.activeFormat
-        }
-
-        guard let depthFormat = depthCapableVideoFormat.supportedDepthDataFormats.first(where: {
+        guard let depthFormat = device.activeFormat.supportedDepthDataFormats.first(where: {
             let type = CMFormatDescriptionGetMediaSubType($0.formatDescription)
             return type == kCVPixelFormatType_DepthFloat32
                 || type == kCVPixelFormatType_DisparityFloat32
@@ -281,7 +277,6 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
         do {
             try device.lockForConfiguration()
-            device.activeFormat = depthCapableVideoFormat
             device.activeDepthDataFormat = depthFormat
             device.unlockForConfiguration()
         } catch {
@@ -534,6 +529,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                     throw CameraError.lensUnavailable
                 }
                 guard newDevice.uniqueID != self.device?.uniqueID else { return }
+                try self.configureCaptureFormat(for: newDevice)
                 let newInput = try AVCaptureDeviceInput(device: newDevice)
                 let oldInput = self.deviceInput
                 self.session.beginConfiguration()
@@ -578,10 +574,6 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             lensOrder(for: $0.deviceType) < lensOrder(for: $1.deviceType)
         }
         lensDevices = Dictionary(uniqueKeysWithValues: sortedDevices.map { ($0.uniqueID, $0) })
-        if let logicalWideDevice,
-           let wideAngleDevice = sortedDevices.first(where: { $0.deviceType == .builtInWideAngleCamera }) {
-            lensDevices[wideAngleDevice.uniqueID] = logicalWideDevice
-        }
         let lenses = sortedDevices.map {
             CameraLens(id: $0.uniqueID, title: lensTitle(for: $0.deviceType))
         }
