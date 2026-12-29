@@ -7,16 +7,16 @@ This is the first implementation scaffold: full-screen viewfinder, JPEG capture 
 ## What is implemented
 
 - Full-screen live camera preview with the selected color look rendered on preview frames.
-- Depth-aware live bokeh controls using a depth-capable multi-camera format when the device supports it.
+- Depth-aware live bokeh controls when the selected high-resolution camera format supports depth data.
 - Photo-only capture with `AVCapturePhotoOutput`.
 - JPEG output with one of three Core Image looks:
   - **Lumen** — neutral, clean
   - **Hasselblad-inspired** — warm highlights, slightly reduced saturation, gentle clarity/vignette
   - **Mono** — monochrome with contrast and vignette
-- ProRAW is selected by default when supported and uses the largest supported sensor dimensions (48MP when available); unsupported cameras fall back to JPEG. JPEG capture is limited to the largest supported resolution at or below 12MP to keep processing memory predictable.
+- ProRAW is selected by default when supported and uses the largest dimensions available for the selected lens (48MP when available); unsupported cameras fall back to JPEG. JPEG capture is limited to the largest supported resolution at or below 12MP to keep processing memory predictable.
 - Live color-look and bokeh effects are preview-only; JPEG captures continue to receive the selected color look during export, while ProRAW remains ungraded.
 - Manual ISO, shutter, focus, and white balance controls.
-- Rear ultra-wide, wide, and telephoto lens selection when available on the device.
+- Rear ultra-wide, wide, and telephoto lens selection uses the distinct physical cameras when available; the preview fits the full camera frame instead of cropping its sides.
 - Tap-to-focus is not wired into the preview yet; manual focus uses a lens-position slider when the device supports custom locked focus.
 - Grid overlay.
 - Saves captures atomically to `Documents/Lumen/` and reports failures when exporting to Photos.
