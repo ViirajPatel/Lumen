@@ -64,7 +64,7 @@ struct ManualControlsView: View {
                 Spacer()
                 ForEach(ColorLook.allCases) { look in
                     Button(look.name) {
-                        camera.selectedLook = look
+                        camera.setLook(look)
                     }
                     .font(.caption2.weight(.medium))
                     .padding(.horizontal, 9)
