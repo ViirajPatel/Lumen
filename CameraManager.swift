@@ -11,7 +11,8 @@ struct CameraLens: Identifiable, Equatable {
 }
 
 final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate,
-                           AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate {
+                           AVCaptureVideoDataOutputSampleBufferDelegate,
+                           AVCaptureDataOutputSynchronizerDelegate {
     @Published private(set) var isSessionRunning = false
     @Published private(set) var hasCameraAccess = false
     @Published private(set) var isCapturing = false
@@ -42,6 +43,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     let previewModel = CameraPreviewModel()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let depthOutput = AVCaptureDepthDataOutput()
+    private var dataOutputSynchronizer: AVCaptureDataOutputSynchronizer?
 
     private var device: AVCaptureDevice?
     private var deviceInput: AVCaptureDeviceInput?
@@ -51,14 +53,14 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var currentCaptureLook: ColorLook = .hasselblad
     private var hasStarted = false
     private let previewQueue = DispatchQueue(label: "com.lumen.camera.preview")
-    private let depthQueue = DispatchQueue(label: "com.lumen.camera.depth")
     private let photoProcessingQueue = DispatchQueue(
         label: "com.lumen.camera.photo-processing",
         qos: .userInitiated
     )
     private let depthLock = NSLock()
     private let previewContext = CIContext(options: [.cacheIntermediates: false])
-    private var latestDepthData: AVDepthData?
+    private let depthBlurFilter = CIFilter(name: "CIDepthBlurEffect")
+    private var latestDisparityImage: CIImage?
     private var previewLook: ColorLook = .hasselblad
     private var previewBokehEnabled = false
     private var previewBokehStrength: Double = 0.55
@@ -135,8 +137,8 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 throw CameraError.cannotAddVideoOutput
             }
             session.addOutput(videoOutput)
-            videoOutput.setSampleBufferDelegate(self, queue: previewQueue)
             configureDepthOutput(for: wideAngleDevice)
+            configurePreviewOutputDelivery()
             configurePhotoOutput()
             updateAvailableLenses(position: .back, selectedDevice: wideAngleDevice)
             isConfigured = true
@@ -310,15 +312,30 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             session.addOutput(depthOutput)
         }
         depthOutput.isFilteringEnabled = true
-        depthOutput.setDelegate(self, callbackQueue: depthQueue)
         DispatchQueue.main.async {
             self.isDepthBokehAvailable = true
         }
     }
 
+    private func configurePreviewOutputDelivery() {
+        dataOutputSynchronizer?.setDelegate(nil, queue: nil)
+        dataOutputSynchronizer = nil
+        videoOutput.setSampleBufferDelegate(nil, queue: nil)
+        depthOutput.setDelegate(nil, callbackQueue: nil)
+
+        if session.outputs.contains(depthOutput) {
+            let synchronizer = AVCaptureDataOutputSynchronizer(dataOutputs: [videoOutput, depthOutput])
+            synchronizer.setDelegate(self, queue: previewQueue)
+            dataOutputSynchronizer = synchronizer
+        } else {
+            dataOutputSynchronizer = nil
+            videoOutput.setSampleBufferDelegate(self, queue: previewQueue)
+        }
+    }
+
     private func disableDepthBokeh() {
         depthLock.lock()
-        latestDepthData = nil
+        latestDisparityImage = nil
         depthLock.unlock()
         DispatchQueue.main.async {
             self.isDepthBokehAvailable = false
@@ -335,9 +352,39 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     func captureOutput(_ output: AVCaptureOutput,
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastPreviewRenderTime >= 1.0 / 15.0 else { return }
-        lastPreviewRenderTime = now
+        guard shouldRenderPreview() else { return }
+        renderPreview(from: sampleBuffer)
+    }
+
+    func dataOutputSynchronizer(
+        _ synchronizer: AVCaptureDataOutputSynchronizer,
+        didOutput synchronizedDataCollection: AVCaptureSynchronizedDataCollection
+    ) {
+        guard let videoData = synchronizedDataCollection.synchronizedData(for: videoOutput)
+                as? AVCaptureSynchronizedSampleBufferData,
+              !videoData.sampleBufferWasDropped,
+              shouldRenderPreview() else { return }
+
+        if let depthData = synchronizedDataCollection.synchronizedData(for: depthOutput)
+            as? AVCaptureSynchronizedDepthData,
+           !depthData.depthDataWasDropped {
+            let disparity = depthData.depthData.converting(
+                toDepthDataType: kCVPixelFormatType_DisparityFloat32
+            )
+            let disparityImage = CIImage(cvPixelBuffer: disparity.depthDataMap).oriented(.right)
+            depthLock.lock()
+            latestDisparityImage = disparityImage
+            depthLock.unlock()
+        } else {
+            depthLock.lock()
+            latestDisparityImage = nil
+            depthLock.unlock()
+        }
+
+        renderPreview(from: videoData.sampleBuffer)
+    }
+
+    private func renderPreview(from sampleBuffer: CMSampleBuffer) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         var image = CIImage(cvPixelBuffer: pixelBuffer).oriented(.right)
@@ -350,12 +397,13 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
         if previewBokehEnabled {
             depthLock.lock()
-            let depthData = latestDepthData
+            let disparityImage = latestDisparityImage
             depthLock.unlock()
-            if let depthData {
-                image = applyBokeh(to: image, depthData: depthData)
+            if let disparityImage {
+                image = applyBokeh(to: image, disparityImage: disparityImage)
             }
         }
+
         image = ColorGrade.apply(previewLook, to: image, context: previewContext)
         guard let cgImage = previewContext.createCGImage(image, from: image.extent.integral) else { return }
         let previewImage = UIImage(cgImage: cgImage)
@@ -364,24 +412,26 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
     }
 
-    func depthDataOutput(_ output: AVCaptureDepthDataOutput,
-                         didOutput depthData: AVDepthData,
-                         timestamp: CMTime,
-                         connection: AVCaptureConnection) {
-        depthLock.lock()
-        latestDepthData = depthData
-        depthLock.unlock()
+    private func shouldRenderPreview() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPreviewRenderTime >= 1.0 / 15.0 else { return false }
+        lastPreviewRenderTime = now
+        return true
     }
 
-    private func applyBokeh(to image: CIImage, depthData: AVDepthData) -> CIImage {
-        let disparity = depthData.converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32)
-        let depthImage = CIImage(cvPixelBuffer: disparity.depthDataMap).oriented(.right)
-        let scaleX = image.extent.width / depthImage.extent.width
-        let scaleY = image.extent.height / depthImage.extent.height
-        let alignedDepth = depthImage
-            .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+    private func applyBokeh(to image: CIImage, disparityImage: CIImage) -> CIImage {
+        let scale = max(
+            image.extent.width / disparityImage.extent.width,
+            image.extent.height / disparityImage.extent.height
+        )
+        let scaledDepth = disparityImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let alignedDepth = scaledDepth
+            .transformed(by: CGAffineTransform(
+                translationX: image.extent.midX - scaledDepth.extent.midX,
+                y: image.extent.midY - scaledDepth.extent.midY
+            ))
             .cropped(to: image.extent)
-        guard let filter = CIFilter(name: "CIDepthBlurEffect") else { return image }
+        guard let filter = depthBlurFilter else { return image }
         filter.setValue(image, forKey: kCIInputImageKey)
         filter.setValue(alignedDepth, forKey: "inputDisparityImage")
         filter.setValue(NSNumber(value: 0.8), forKey: "inputAperture")
@@ -611,6 +661,7 @@ final class CameraManager: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 self.configureDepthOutput(for: newDevice)
                 self.configurePhotoOutput()
                 self.session.commitConfiguration()
+                self.configurePreviewOutputDelivery()
                 DispatchQueue.main.async {
                     self.selectedLensID = lensID
                 }
