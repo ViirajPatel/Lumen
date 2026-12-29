@@ -23,10 +23,14 @@ private func fraction(for value: Double) -> Double {
 }
 
 private func formattedShutter(_ value: Double) -> String {
-    if value >= 1 {
-        return String(format: "%.2fs", value)
+    guard value.isFinite, value > 0 else {
+        return "—"
     }
-    return "1/\(Int((1.0 / value).rounded()))"
+    let bounded = min(max(value, 1.0 / 8000.0), 1.0)
+    if bounded >= 1 {
+        return String(format: "%.2fs", bounded)
+    }
+    return "1/\(Int((1.0 / bounded).rounded()))"
 }
 
 struct ManualControlsView: View {
