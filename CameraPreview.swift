@@ -1,33 +1,28 @@
-import AVFoundation
 import SwiftUI
 import UIKit
 
-struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
-
-    func makeUIView(context: Context) -> PreviewView {
-        let view = PreviewView()
-        view.previewLayer = AVCaptureVideoPreviewLayer(session: session)
-        view.previewLayer?.videoGravity = .resizeAspectFill
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewView, context: Context) {}
+final class CameraPreviewModel: ObservableObject {
+    @Published var image: UIImage?
 }
 
-final class PreviewView: UIView {
-    var previewLayer: AVCaptureVideoPreviewLayer? {
-        didSet {
-            oldValue?.removeFromSuperlayer()
-            if let previewLayer {
-                layer.addSublayer(previewLayer)
-                previewLayer.frame = bounds
-            }
-        }
-    }
+struct CameraPreview: View {
+    @ObservedObject var model: CameraPreviewModel
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        previewLayer?.frame = bounds
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color.black
+                if let image = model.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
     }
 }

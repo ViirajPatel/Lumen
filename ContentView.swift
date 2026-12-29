@@ -8,8 +8,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            CameraPreview(session: camera.session)
-                .ignoresSafeArea()
+            CameraPreview(model: camera.previewModel)
 
             LinearGradient(
                 colors: [.clear, .black.opacity(0.15), .black.opacity(0.82)],
@@ -151,6 +150,42 @@ struct ContentView: View {
 
     private var bottomControls: some View {
         VStack(spacing: 22) {
+            HStack(spacing: 12) {
+                Label("Bokeh", systemImage: "camera.macro")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+
+                if camera.isDepthBokehAvailable {
+                    Toggle(
+                        "Bokeh",
+                        isOn: Binding(
+                            get: { camera.isBokehEnabled },
+                            set: { camera.setBokehEnabled($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .tint(.white)
+                    if camera.isBokehEnabled {
+                        Slider(
+                            value: Binding(
+                                get: { camera.bokehStrength },
+                                set: { camera.setBokehStrength($0) }
+                            ),
+                            in: 0...1
+                        )
+                        .tint(.white)
+                        .accessibilityLabel("Bokeh strength")
+                    }
+                } else {
+                    Text("Depth unavailable")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.black.opacity(0.35), in: Capsule())
+
             if camera.availableLenses.count > 1 {
                 HStack(spacing: 4) {
                     ForEach(camera.availableLenses) { lens in
@@ -218,7 +253,7 @@ struct ContentView: View {
                 Menu {
                     ForEach(ColorLook.allCases) { look in
                         Button {
-                            camera.selectedLook = look
+                            camera.setLook(look)
                         } label: {
                             if camera.selectedLook == look {
                                 Label(look.name, systemImage: "checkmark")
