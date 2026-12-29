@@ -32,6 +32,7 @@ private func formattedShutter(_ value: Double) -> String {
 struct ManualControlsView: View {
     @ObservedObject var camera: CameraManager
     let onClose: () -> Void
+    @State private var activeShutterFraction: Double?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -167,15 +168,20 @@ struct ManualControlsView: View {
             }
             Slider(
                 value: Binding(
-                    get: { shutterFraction },
+                    get: { activeShutterFraction ?? shutterFraction },
                     set: { newValue in
+                        activeShutterFraction = newValue
                         let shutter = shutterValue(for: newValue)
                         let iso = camera.isoValue == 0 ? 100 : camera.isoValue
                         camera.setExposure(iso: iso, shutter: shutter)
                     }
                 ),
                 in: 0...1
-            )
+            ) { isEditing in
+                if !isEditing {
+                    activeShutterFraction = nil
+                }
+            }
         }
     }
 
